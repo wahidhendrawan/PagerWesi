@@ -38,7 +38,7 @@ jobs:
       - run: ruff check .
       - run: mypy cloud
       - run: python scripts/generate_control_docs.py
-      - run: git diff --exit-code docs/controls.md docs/compliance-mapping.json
+      - run: git diff --exit-code docs/controls.md docs/compliance-mapping.json docs/coverage.md
       - name: Test with coverage (Python 3.12)
         if: matrix.python-version == '3.12'
         run: pytest --cov=cloud --cov-report=term-missing --cov-report=xml --cov-fail-under=60

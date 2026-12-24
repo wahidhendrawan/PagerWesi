@@ -40,6 +40,10 @@ _CFN_TEMPLATES: dict[str, str] = {
   # Use a custom resource or AWS Config rule to enforce.''',
 }
 
+# Public capability sets so coverage reporting stays aligned with the templates.
+TERRAFORM_PLAYBOOK_CONTROLS: frozenset[str] = frozenset(_TERRAFORM_TEMPLATES)
+CLOUDFORMATION_PLAYBOOK_CONTROLS: frozenset[str] = frozenset(_CFN_TEMPLATES)
+
 
 def generate_playbook(
     manifest_path: Path, output_format: str = "terraform"

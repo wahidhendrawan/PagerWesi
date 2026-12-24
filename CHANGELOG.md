@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added OSCAL 1.1.3 `assessment-results` export (`--export-oscal`, `--oscal-plan-href`) for
+  provider audits, `all`, and `report`. Findings map to observations, findings, open risks, and
+  remediation recommendations with deterministic UUIDv5 identifiers. Output is validated in tests
+  against the vendored NIST OSCAL 1.1.3 Assessment Results JSON Schema.
+- Added `pagerwesi coverage` with text/markdown, JSON, and CSV output. The matrix reports
+  per-provider audit, plan, apply, rollback, and Terraform/CloudFormation playbook coverage plus
+  framework mapping counts. `docs/coverage.md` is generated and checked by CI.
 - `linux/harden.sh` and `macos/harden.sh` accept `--output FINDINGS.json` and write their findings
   in the same JSON shape as `windows/harden.ps1 -OutputPath` (control_id, title, status, severity,
   resource, evidence, remediation).

@@ -120,3 +120,9 @@ AWS rollback manifests restore supported changes:
 
 Review the manifest and use least-privilege credentials before confirming
 rollback.
+
+## Coverage and Remediation
+
+Per-provider audit, plan, apply, rollback, and playbook coverage is generated
+in [coverage.md](coverage.md). The matrix is informational and reflects the
+capability declarations in the repository.

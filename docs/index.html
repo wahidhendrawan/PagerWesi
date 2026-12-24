@@ -52,6 +52,7 @@
             <span>Plan manifests</span>
             <span>AWS rollback</span>
             <span>SARIF/JSON</span>
+            <span>OSCAL evidence</span>
             <span>Secure logging</span>
             <span>Container image</span>
           </div>
@@ -81,12 +82,12 @@ Summary: pass=18, fail=2, error=0, skip=0, manual=0</code></pre>
           <span>Modes: audit, plan, apply, rollback</span>
         </div>
         <div>
-          <strong>6</strong>
-          <span>Outputs: text, JSON, SARIF, HTML, manifests, container</span>
+          <strong>8</strong>
+          <span>Outputs: text, JSON, SARIF, HTML, OSCAL, manifests, coverage, container</span>
         </div>
         <div>
-          <strong>214</strong>
-          <span>Tests with 67% code coverage</span>
+          <strong>358</strong>
+          <span>Tests with 87% code coverage</span>
         </div>
       </section>
 
@@ -134,6 +135,14 @@ Summary: pass=18, fail=2, error=0, skip=0, manual=0</code></pre>
               SARIF output includes full descriptions, help URIs, NIST CSF / ISO 27001 / CIS
               framework tags, security-severity scores, and markdown remediation guidance.
               JSON findings are documented with a reusable schema for downstream ingestion.
+            </p>
+          </article>
+          <article class="card">
+            <h3>OSCAL and coverage evidence</h3>
+            <p>
+              Export an OSCAL 1.1.3 assessment-results document with observations, findings, open
+              risks, and remediation recommendations. A generated coverage matrix shows audit,
+              plan, apply, rollback, and playbook support per provider.
             </p>
           </article>
           <article class="card">
@@ -278,6 +287,7 @@ pagerwesi aws --format json --output reports/aws.json</code></pre>
             <li>Pre-production guardrail reviews</li>
             <li>Evidence-driven remediation workflows</li>
             <li>SARIF ingestion into GitHub code scanning</li>
+            <li>OSCAL evidence export and coverage reporting</li>
             <li>CI/CD pipeline security gates</li>
           </ul>
           <a class="button primary wide" href="quickstart.md">Open quickstart</a>
@@ -296,6 +306,8 @@ pagerwesi aws --format json --output reports/aws.json</code></pre>
         <a href="controls.md">Controls</a>
         <a href="quickstart.md">Quickstart</a>
         <a href="versions.md">Versions</a>
+        <a href="oscal.md">OSCAL</a>
+        <a href="coverage.md">Coverage</a>
         <a href="compliance-mapping.json">Compliance Mapping</a>
         <a href="https://github.com/wahidhendrawan/PagerWesi">GitHub</a>
       </div>

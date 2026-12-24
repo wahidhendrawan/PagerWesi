@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from cloud.control_registry import CONTROL_METADATA  # noqa: E402
+from cloud.coverage import coverage_markdown  # noqa: E402
 
 _PREAMBLE = (
     "The benchmark field currently identifies `Project baseline v1`. "
@@ -56,6 +57,13 @@ _CIS_DESC = (
     "licensed benchmark version and profile"
 )
 
+_COVERAGE_NOTE = """\
+## Coverage and Remediation
+
+Per-provider audit, plan, apply, rollback, and playbook coverage is generated
+in [coverage.md](coverage.md). The matrix is informational and reflects the
+capability declarations in the repository."""
+
 _DISCLAIMER = (
     "Informative mapping only. "
     "It is not certification or proof of full compliance."
@@ -86,6 +94,8 @@ def controls_markdown() -> str:
             "## Rollback Boundaries",
             "",
             _ROLLBACK,
+            "",
+            _COVERAGE_NOTE,
         ]
     )
     return "\n".join(lines) + "\n"
@@ -119,6 +129,9 @@ def main() -> int:
     )
     docs.joinpath("compliance-mapping.json").write_text(
         compliance_mapping(), encoding="utf-8"
+    )
+    docs.joinpath("coverage.md").write_text(
+        coverage_markdown(), encoding="utf-8"
     )
     return 0
 

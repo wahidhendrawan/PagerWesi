@@ -20,6 +20,8 @@ PagerWesi audits security baselines across operating systems, cloud providers (A
 | `policy.py` | JSON Schema policy loader/validator; exclusions and overrides |
 | `custom_controls.py` | YAML-defined user controls without forking |
 | `compliance.py` | Evidence export for SOC 2 / PCI-DSS frameworks |
+| `oscal.py` | OSCAL 1.1.3 assessment-results export (observations, findings, risks, remediations) |
+| `coverage.py` | Per-provider audit/plan/apply/rollback/playbook coverage matrix and reports |
 | `remediation.py` | Playbook generator (Terraform / CloudFormation) from plan manifests |
 | `html_report.py`, `dashboard_gen.py` | Self-contained HTML report + static dashboard site |
 | `webhooks.py` | HTTPS-only notification with SSRF protection |
@@ -49,10 +51,14 @@ module.run_audit(args) → list[Finding]
   ↓
 renderers: text | json | sarif | html
   ↓
-[optional] change_manifest / plan_manifest / dashboard / compliance evidence
+[optional] change_manifest / plan_manifest / dashboard / compliance evidence / OSCAL export
   ↓
 exit_code(): 0 pass, 1 fail, 2 error
 ```
+
+`pagerwesi coverage` is a separate, read-only branch that reads `control_registry.py` and the
+capability declarations in `coverage.py`; it does not import provider modules or load cloud
+credentials. It renders the same matrix as `docs/coverage.md`.
 
 For the `all` command, `concurrent_runner.ConcurrentRunner` executes AWS/Azure/GCP/K8s providers in parallel with `max_workers=min(args.workers, 4)`. Failed providers are reported as `AGENT-PROVIDER-001` error findings rather than silently skipped.
 
@@ -108,6 +114,10 @@ pagerwesi all --format html --output reports/dashboard.html
 pagerwesi aws --generate-dashboard reports/site
 pagerwesi aws --export-compliance soc2
 
+# OSCAL assessment results and coverage matrix
+pagerwesi aws --export-oscal reports/aws-oscal.json --oscal-plan-href https://example.invalid/plan.json
+pagerwesi coverage --format json --output reports/coverage.json
+
 # Agent mode
 pagerwesi aws --agent --interval 300 --watch-providers aws,azure,gcp,k8s
 ```
@@ -141,7 +151,9 @@ CI (`.github/workflows/`) exercises Python 3.10/3.12, Ruff, pytest coverage, She
 4. **Policy overrides / exclusions**: Extend `policy.py` schema; new fields flow through `load_policy()`
 5. **New output format**: Add renderer to `core.py` renderers dict and CLI `--format` choices
 6. **Compliance framework**: Extend `compliance.py:export_evidence()` with a new framework key and mapping in `docs/compliance-mapping.json`
-7. **New OS**: Add a `<os>/harden.sh` (or `.ps1`) script following the `--mode audit|plan|apply` convention
+7. **OSCAL mapping**: Adjust `oscal.py` status/field mapping; schema validation lives in `tests/test_oscal.py`
+8. **Coverage declarations**: Add apply/rollback/playbook capabilities in `coverage.py`, then run `make docs`
+9. **New OS**: Add a `<os>/harden.sh` (or `.ps1`) script following the `--mode audit|plan|apply` convention
 
 ## Safety Model
 
