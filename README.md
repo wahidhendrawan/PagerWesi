@@ -21,7 +21,8 @@ before using apply mode.
 |---|---|
 | **HTML Reports** | Self-contained HTML dashboard with severity charts, finding tables, and download support |
 | **CIS Compliance** | Score findings against SOC2, PCI-DSS, and custom control frameworks |
-| **OSCAL Export** | OSCAL 1.1.3 assessment-results JSON with observations, findings, risks, and remediation guidance |
+| **OSCAL Export** | OSCAL 1.1.3 assessment-results, assessment-plan, and POA&M JSON with observations, findings, risks, and remediation guidance |
+| **Shared Findings** | Native security-findings v0.1 bundle (`--export-security-findings`) for cross-tool ingestion |
 | **Coverage Matrix** | Per-provider audit, plan, apply, rollback, and playbook coverage with framework mapping counts |
 | **Multi-Provider** | AWS, Azure, GCP, Kubernetes, Docker, Terraform, OS baselines, network, TLS, secrets scanning |
 | **Audit + Remediate** | Audit-only mode (safe) or controlled remediation with rollback support |
@@ -133,7 +134,12 @@ pagerwesi aws --export-compliance soc2 --output reports/aws.json
 
 # OSCAL assessment results for GRC and evidence tooling
 pagerwesi aws --export-oscal reports/aws-oscal.json
+pagerwesi aws --export-oscal-plan reports/aws-oscal-plan.json \
+  --export-oscal-poam reports/aws-oscal-poam.json
 pagerwesi report --input findings.json --export-oscal reports/oscal.json
+
+# Native security-findings v0.1 bundle for shared findings pipelines
+pagerwesi aws --export-security-findings reports/aws-findings.bundle.json
 
 # Coverage and remediation matrix (text/markdown, JSON, or CSV)
 pagerwesi coverage --format json --output reports/coverage.json
@@ -191,7 +197,8 @@ docker run --rm \
 
 The composite action installs the CLI from its own ref, runs one provider, and uploads the
 report as the `pagerwesi-audit-report` artifact. On pull requests, `text` reports are also
-posted as a comment when the token can write to pull requests.
+posted as a comment when the token can write to pull requests. Optional OSCAL exports are
+passed to the CLI and uploaded as separate artifacts.
 
 ```yaml
 - uses: wahidhendrawan/PagerWesi/action@main  # or a release tag newer than v0.10.1
@@ -199,10 +206,16 @@ posted as a comment when the token can write to pull requests.
     provider: secrets   # aws, azure, gcp, k8s, docker, secrets, terraform, network, all
     path: src           # secrets/terraform only
     format: text        # text, json, sarif, html
+    export-oscal: reports/oscal.json             # optional assessment-results export
+    export-oscal-plan: reports/oscal-plan.json   # optional assessment-plan export
+    export-oscal-poam: reports/oscal-poam.json   # optional POA&M; skipped when no open findings
+    # oscal-plan-href / oscal-ssp-href override the placeholder references
 ```
 
 Cloud providers read credentials from the job environment, as the CLI does. The step fails when
-the audit reports failed controls.
+the audit reports failed controls. OSCAL artifacts are named `pagerwesi-oscal-results`,
+`pagerwesi-oscal-plan`, and `pagerwesi-oscal-poam`; the step outputs are `oscal`, `oscal_plan`,
+and `oscal_poam`.
 
 ## Kubernetes
 
@@ -354,22 +367,49 @@ Produces a self-contained HTML file with pass/fail/error statistics and a findin
 core cloud provider set. Run explicit local scanners separately when you need Docker, secrets,
 Terraform plan, or network/TLS evidence.
 
-## OSCAL and Coverage Reports
+## OSCAL, Shared Findings, and Coverage Reports
 
-Export audit findings as an OSCAL 1.1.3 `assessment-results` document for GRC, evidence, and
-continuous-monitoring tooling:
+Export audit findings as OSCAL 1.1.3 documents for GRC, evidence, and continuous-monitoring
+tooling:
 
 ```bash
 pagerwesi aws --export-oscal reports/aws-oscal.json
-pagerwesi all --format json --output reports/unified.json --export-oscal reports/oscal.json
-pagerwesi report --input findings.json --export-oscal reports/oscal.json
+pagerwesi aws --export-oscal-plan reports/aws-oscal-plan.json \
+  --export-oscal-poam reports/aws-oscal-poam.json
+pagerwesi all --format json --output reports/unified.json \
+  --export-oscal reports/oscal.json \
+  --export-oscal-plan reports/oscal-plan.json \
+  --export-oscal-poam reports/oscal-poam.json
+pagerwesi report --input findings.json --export-oscal reports/oscal.json \
+  --export-oscal-plan reports/oscal-plan.json \
+  --export-oscal-poam reports/oscal-poam.json
 ```
 
-`fail`, `error`, and `manual` results become OSCAL findings and open risks with remediation
-recommendations; `pass` results become satisfied findings; `skip` results are counted in properties
-because OSCAL objective status only expresses satisfied or not-satisfied. IDs are deterministic
-UUIDv5 values. Set `--oscal-plan-href` to point `import-ap` at your assessment plan. See
+`--export-oscal` writes `assessment-results`; `fail`, `error`, and `manual` results become OSCAL
+findings and open risks with remediation recommendations, `pass` results become satisfied
+findings, and `skip` results are counted in properties because OSCAL objective status only
+expresses satisfied or not-satisfied. `--export-oscal-plan` writes an `assessment-plan` with the
+planned control scope and one task per control. `--export-oscal-poam` writes a POA&M with one
+item per non-satisfied finding and is skipped when there are no open items. IDs are deterministic
+UUIDv5 values shared across the three documents. Set `--oscal-plan-href` to point `import-ap` at
+your assessment plan and `--oscal-ssp-href` to override the placeholder SSP reference. See
 [docs/oscal.md](docs/oscal.md) for the field mapping, validation, and limitations.
+
+For the shared findings/evidence format, export a native `security-findings` v0.1 bundle:
+
+```bash
+pagerwesi aws --export-security-findings reports/aws-findings.bundle.json
+pagerwesi all --format json --output reports/unified.json \
+  --export-security-findings reports/unified.findings.bundle.json
+pagerwesi report --input findings.json \
+  --export-security-findings reports/findings.bundle.json
+```
+
+`fail`, `error`, and `manual` results become open findings with one evidence record each;
+`pass` and `skip` results are counted in `attributes.filter`. The mapping matches the
+security-findings PagerWesi adapter, with deterministic IDs and hashes. See
+[docs/security-findings.md](docs/security-findings.md) for the field mapping, schema validation,
+and limitations.
 
 Generate a coverage and remediation matrix from the control registry:
 

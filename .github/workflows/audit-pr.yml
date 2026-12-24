@@ -20,7 +20,23 @@ jobs:
           provider: secrets
           path: action
           format: json
+          export-oscal: oscal.json
+          export-oscal-plan: oscal-plan.json
       - name: Check the action wrote its report
         env:
           REPORT: ${{ steps.pagerwesi.outputs.report }}
         run: python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$REPORT"
+      - name: Check the action wrote valid OSCAL exports
+        env:
+          OSCAL: ${{ steps.pagerwesi.outputs.oscal }}
+          OSCAL_PLAN: ${{ steps.pagerwesi.outputs.oscal_plan }}
+        run: |
+          python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$OSCAL"
+          python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$OSCAL_PLAN"
+          python3 - <<'PY'
+          import json, os
+          results = json.load(open(os.environ["OSCAL"]))
+          plan = json.load(open(os.environ["OSCAL_PLAN"]))
+          assert "assessment-results" in results
+          assert "assessment-plan" in plan
+          PY

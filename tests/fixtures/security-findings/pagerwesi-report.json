@@ -1,0 +1,143 @@
+{
+  "findings": [
+    {
+      "control_id": "SECRETS-001",
+      "title": "Hardcoded secret detected",
+      "status": "fail",
+      "severity": "critical",
+      "resource": "/home/runner/work/demo/demo/src/config.py:1",
+      "evidence": "pattern=AWS Access Key (redacted)",
+      "remediation": "Remove hardcoded secret; use environment variables or a secrets manager.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "SECRETS-001",
+      "title": "Hardcoded secret detected",
+      "status": "fail",
+      "severity": "critical",
+      "resource": "/home/runner/work/demo/demo/src/config.py:3",
+      "evidence": "pattern=GitHub Token (redacted)",
+      "remediation": "Remove hardcoded secret; use environment variables or a secrets manager.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "SECRETS-001",
+      "title": "Hardcoded secret detected",
+      "status": "fail",
+      "severity": "critical",
+      "resource": "/home/runner/work/demo/demo/src/config.py:4",
+      "evidence": "pattern=Private Key (redacted)",
+      "remediation": "Remove hardcoded secret; use environment variables or a secrets manager.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "AWS-IAM-001",
+      "title": "Root account MFA is enabled",
+      "status": "pass",
+      "severity": "critical",
+      "resource": "aws:account:123456789012",
+      "evidence": "AccountMFAEnabled=1",
+      "remediation": "Enable phishing-resistant MFA for the AWS root user.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "AWS-CT-001",
+      "title": "A multi-region CloudTrail trail is logging",
+      "status": "error",
+      "severity": "high",
+      "resource": "aws:account:123456789012",
+      "evidence": "AccessDenied",
+      "remediation": "",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "GCP-STORAGE-002",
+      "title": "Resource is excluded by policy",
+      "status": "skip",
+      "severity": "info",
+      "resource": "//storage.googleapis.com/excluded-archive",
+      "evidence": "Matched exclude_resources policy.",
+      "remediation": "",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "GCP-STORAGE-001",
+      "title": "Cloud Storage bucket IAM is not public",
+      "status": "fail",
+      "severity": "critical",
+      "resource": "//storage.googleapis.com/example-assets",
+      "evidence": "public_members=allUsers",
+      "remediation": "Remove allUsers and allAuthenticatedUsers bucket IAM bindings.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": true,
+      "before": {
+        "compliant": false,
+        "evidence": "public_members=allUsers"
+      },
+      "after": {
+        "compliant": true,
+        "recommendation": "Remove allUsers and allAuthenticatedUsers bucket IAM bindings."
+      }
+    },
+    {
+      "control_id": "GCP-KMS-001",
+      "title": "Cloud KMS symmetric keys rotate",
+      "status": "manual",
+      "severity": "medium",
+      "resource": "projects/123456789012",
+      "evidence": "list_locations operation is unavailable in this SDK version",
+      "remediation": "Verify rotation_period and next_rotation_time on Cloud KMS keys.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    },
+    {
+      "control_id": "DOCKER-DAEMON-001",
+      "title": "Docker daemon TLS enabled",
+      "status": "pass",
+      "severity": "high",
+      "resource": "docker:daemon",
+      "evidence": "tls_enabled=true",
+      "remediation": "Enable TLS on the Docker daemon with --tlsverify.",
+      "benchmark": "Project baseline v1",
+      "changed": false,
+      "planned": false,
+      "before": null,
+      "after": null
+    }
+  ],
+  "summary": {
+    "pass": 2,
+    "fail": 4,
+    "error": 1,
+    "skip": 1,
+    "manual": 1
+  }
+}
