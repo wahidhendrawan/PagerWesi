@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
         "provider",
         choices=[
             "aws", "azure", "gcp", "k8s", "docker",
-            "secrets", "terraform", "network", "all", "policy", "report",
+            "secrets", "terraform", "network", "all", "policy", "report", "coverage",
         ],
     )
     parser.add_argument(
@@ -46,7 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("policy_action", nargs="?", choices=["validate"])
     parser.add_argument("--mode", choices=["audit", "plan", "apply", "rollback"], default="audit")
-    parser.add_argument("--format", choices=["text", "json", "sarif", "html"], default="text")
+    parser.add_argument(
+        "--format",
+        choices=["text", "json", "sarif", "html", "markdown", "csv"],
+        default="text",
+    )
     parser.add_argument("--output", type=Path, help="Write the report to a file")
     parser.add_argument(
         "--control", action="append", default=[], help="Run one control ID; repeatable"
@@ -106,6 +110,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Export compliance evidence for a framework",
     )
     parser.add_argument(
+        "--export-oscal", type=Path,
+        help="Write an OSCAL 1.1.3 assessment-results JSON document to this path",
+    )
+    parser.add_argument(
+        "--oscal-plan-href",
+        help="Assessment-plan reference for the OSCAL import-ap href "
+        "(default: urn:pagerwesi:assessment-plan:<provider>)",
+    )
+    parser.add_argument(
         "--agent", action="store_true", help="Run in agent/daemon mode"
     )
     parser.add_argument("--interval", type=int, default=300, help="Agent poll interval (seconds)")
@@ -160,6 +173,23 @@ def write_report(findings: list[Finding], report_format: str, stream: TextIO) ->
     renderers[report_format](findings, stream)
 
 
+def write_oscal(
+    findings: list[Finding],
+    export_path: Path | None,
+    provider: str | None,
+    plan_href: str | None,
+) -> None:
+    if export_path is None:
+        return
+    from cloud.oscal import export_oscal
+
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    export_path.write_text(
+        export_oscal(findings, provider=provider, plan_href=plan_href),
+        encoding="utf-8",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -171,6 +201,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         log_file=str(args.log_file) if getattr(args, "log_file", None) else None,
     )
 
+    if args.provider == "coverage":
+        if args.policy_action:
+            print("[x] coverage does not accept policy subcommands", file=sys.stderr)
+            return 2
+        if args.mode != "audit":
+            print("[x] coverage is informational; --mode is not supported", file=sys.stderr)
+            return 2
+        from cloud.coverage import coverage_csv, coverage_json, coverage_markdown
+
+        coverage_renderers = {
+            "text": coverage_markdown,
+            "markdown": coverage_markdown,
+            "json": coverage_json,
+            "csv": coverage_csv,
+        }
+        if args.format not in coverage_renderers:
+            print(
+                f"[x] --format {args.format} is not supported by coverage; "
+                "use text, markdown, json, or csv",
+                file=sys.stderr,
+            )
+            return 2
+        rendered = coverage_renderers[args.format]()
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8")
+        else:
+            sys.stdout.write(rendered)
+        return 0
+    if args.format in {"markdown", "csv"}:
+        print(
+            "[x] --format markdown/csv is only supported by the coverage command",
+            file=sys.stderr,
+        )
+        return 2
     if args.provider == "policy":
         if args.policy_action != "validate" or not args.policy:
             print("[x] usage: pagerwesi policy validate --policy PATH", file=sys.stderr)
@@ -203,8 +268,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 write_report(saved, args.format, stream)
         else:
             write_report(saved, args.format, sys.stdout)
+        write_oscal(saved, args.export_oscal, None, args.oscal_plan_href)
         return exit_code(saved)
     if args.agent:
+        if args.export_oscal:
+            print("[x] --export-oscal is not supported with --agent", file=sys.stderr)
+            return 2
         from cloud.agent import run_agent
         return run_agent(args)
     if args.generate_playbook:
@@ -287,6 +356,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 + "\n",
                 encoding="utf-8",
             )
+        write_oscal(
+            findings, args.export_oscal, "all", args.oscal_plan_href
+        )
         return exit_code(findings)
 
     try:
@@ -341,6 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             sys.stdout.write(evidence)
+    write_oscal(findings, args.export_oscal, args.provider, args.oscal_plan_href)
     if args.generate_dashboard:
         from cloud.dashboard_gen import generate_dashboard
         generate_dashboard(

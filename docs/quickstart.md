@@ -109,6 +109,32 @@ Validate downstream ingestion against [finding.schema.json](finding.schema.json)
 lowercase status and severity values and include stable fields for resource, evidence, remediation,
 plan/change flags, and before/after values.
 
+## OSCAL Assessment Results
+
+Export findings as an OSCAL 1.1.3 `assessment-results` document for GRC and evidence tooling:
+
+```bash
+pagerwesi aws --export-oscal reports/aws-oscal.json
+pagerwesi all --format json --output reports/unified.json --export-oscal reports/oscal.json
+pagerwesi report --input findings.json --export-oscal reports/oscal.json
+```
+
+`fail`, `error`, and `manual` results become findings and open risks; `pass` results become
+satisfied findings; `skip` results are counted in properties. Set `--oscal-plan-href` to the
+assessment-plan URL used by your organization rather than the default placeholder URN. See
+[oscal.md](oscal.md) for the full mapping and limitations.
+
+## Coverage and Remediation Matrix
+
+```bash
+pagerwesi coverage
+pagerwesi coverage --format json --output reports/coverage.json
+pagerwesi coverage --format csv --output reports/coverage.csv
+```
+
+The matrix reports per-provider audit, plan, apply, rollback, and playbook coverage, plus framework
+mapping counts. The generated report is also available at [coverage.md](coverage.md).
+
 ## Agent Mode
 
 ```bash

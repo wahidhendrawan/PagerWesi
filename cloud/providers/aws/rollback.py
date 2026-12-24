@@ -6,6 +6,18 @@ from pathlib import Path
 
 from cloud.core import Finding, Severity, Status
 
+# Controls handled by rollback_manifest(), with their expected outcome.
+# Exported so coverage reporting does not duplicate the list.
+ROLLBACK_CONTROLS: dict[str, str] = {
+    "AWS-S3-001": "supported",
+    "AWS-S3-004": "supported",
+    "AWS-S3-005": "supported",
+    "AWS-S3-006": "manual",
+    "AWS-EBS-001": "supported",
+    "AWS-IAM-002": "supported",
+    "AWS-VPC-001": "supported",
+}
+
 
 def _error_code(exc: Exception) -> str:
     return getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
