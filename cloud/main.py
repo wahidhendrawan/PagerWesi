@@ -20,6 +20,7 @@ from cloud.core import (
     render_json,
     render_sarif,
     render_text,
+    summarize,
 )
 from cloud.html_report import render_html
 from cloud.logging_config import get_logger
@@ -114,9 +115,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write an OSCAL 1.1.3 assessment-results JSON document to this path",
     )
     parser.add_argument(
+        "--export-oscal-plan", type=Path,
+        help="Write an OSCAL 1.1.3 assessment-plan JSON document to this path",
+    )
+    parser.add_argument(
+        "--export-oscal-poam", type=Path,
+        help="Write an OSCAL 1.1.3 plan-of-action-and-milestones JSON document to this "
+        "path; skipped when there are no non-satisfied findings",
+    )
+    parser.add_argument(
         "--oscal-plan-href",
         help="Assessment-plan reference for the OSCAL import-ap href "
         "(default: urn:pagerwesi:assessment-plan:<provider>)",
+    )
+    parser.add_argument(
+        "--oscal-ssp-href",
+        help="System security plan reference for the OSCAL assessment-plan and POA&M "
+        "import-ssp href (default: urn:pagerwesi:ssp:<provider>)",
+    )
+    parser.add_argument(
+        "--export-security-findings", type=Path,
+        help="Write a native security-findings v0.1 bundle JSON document to this path",
     )
     parser.add_argument(
         "--agent", action="store_true", help="Run in agent/daemon mode"
@@ -178,14 +197,54 @@ def write_oscal(
     export_path: Path | None,
     provider: str | None,
     plan_href: str | None,
+    *,
+    plan_path: Path | None = None,
+    poam_path: Path | None = None,
+    ssp_href: str | None = None,
+) -> None:
+    from cloud.oscal import (
+        NoPOAMItemsError,
+        export_oscal,
+        export_oscal_plan,
+        export_oscal_poam,
+    )
+
+    if export_path is not None:
+        export_path.parent.mkdir(parents=True, exist_ok=True)
+        export_path.write_text(
+            export_oscal(findings, provider=provider, plan_href=plan_href),
+            encoding="utf-8",
+        )
+    if plan_path is not None:
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        plan_path.write_text(
+            export_oscal_plan(findings, provider=provider, ssp_href=ssp_href),
+            encoding="utf-8",
+        )
+    if poam_path is not None:
+        try:
+            rendered = export_oscal_poam(
+                findings, provider=provider, ssp_href=ssp_href
+            )
+        except NoPOAMItemsError as exc:
+            print(f"[!] OSCAL POA&M not written: {exc}", file=sys.stderr)
+        else:
+            poam_path.parent.mkdir(parents=True, exist_ok=True)
+            poam_path.write_text(rendered, encoding="utf-8")
+
+
+def write_security_findings(
+    findings: list[Finding], export_path: Path | None
 ) -> None:
     if export_path is None:
         return
-    from cloud.oscal import export_oscal
+    from cloud.security_findings import export_security_findings
 
     export_path.parent.mkdir(parents=True, exist_ok=True)
     export_path.write_text(
-        export_oscal(findings, provider=provider, plan_href=plan_href),
+        export_security_findings(
+            findings, report_summary=summarize(findings)
+        ),
         encoding="utf-8",
     )
 
@@ -268,11 +327,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 write_report(saved, args.format, stream)
         else:
             write_report(saved, args.format, sys.stdout)
-        write_oscal(saved, args.export_oscal, None, args.oscal_plan_href)
+        write_oscal(
+            saved,
+            args.export_oscal,
+            None,
+            args.oscal_plan_href,
+            plan_path=args.export_oscal_plan,
+            poam_path=args.export_oscal_poam,
+            ssp_href=args.oscal_ssp_href,
+        )
+        write_security_findings(saved, args.export_security_findings)
         return exit_code(saved)
     if args.agent:
-        if args.export_oscal:
-            print("[x] --export-oscal is not supported with --agent", file=sys.stderr)
+        if any(
+            (
+                args.export_oscal,
+                args.export_oscal_plan,
+                args.export_oscal_poam,
+                args.export_security_findings,
+            )
+        ):
+            print(
+                "[x] OSCAL and security-findings exports are not supported with --agent",
+                file=sys.stderr,
+            )
             return 2
         from cloud.agent import run_agent
         return run_agent(args)
@@ -357,8 +435,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 encoding="utf-8",
             )
         write_oscal(
-            findings, args.export_oscal, "all", args.oscal_plan_href
+            findings,
+            args.export_oscal,
+            "all",
+            args.oscal_plan_href,
+            plan_path=args.export_oscal_plan,
+            poam_path=args.export_oscal_poam,
+            ssp_href=args.oscal_ssp_href,
         )
+        write_security_findings(findings, args.export_security_findings)
         return exit_code(findings)
 
     try:
@@ -413,7 +498,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             sys.stdout.write(evidence)
-    write_oscal(findings, args.export_oscal, args.provider, args.oscal_plan_href)
+    write_oscal(
+        findings,
+        args.export_oscal,
+        args.provider,
+        args.oscal_plan_href,
+        plan_path=args.export_oscal_plan,
+        poam_path=args.export_oscal_poam,
+        ssp_href=args.oscal_ssp_href,
+    )
+    write_security_findings(findings, args.export_security_findings)
     if args.generate_dashboard:
         from cloud.dashboard_gen import generate_dashboard
         generate_dashboard(

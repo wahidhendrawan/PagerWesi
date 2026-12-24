@@ -1,5 +1,5 @@
 name: 'PagerWesi Audit'
-description: 'Run a PagerWesi security baseline audit, upload the report, and post text reports as a PR comment'
+description: 'Run a PagerWesi security baseline audit, upload the report and optional OSCAL exports, and post text reports as a PR comment'
 author: 'Wahid Hendrawan'
 branding:
   icon: 'shield'
@@ -20,6 +20,26 @@ inputs:
     description: 'Report format (text, json, sarif, html)'
     required: false
     default: 'text'
+  export-oscal:
+    description: 'Write an OSCAL 1.1.3 assessment-results JSON document to this path'
+    required: false
+    default: ''
+  export-oscal-plan:
+    description: 'Write an OSCAL 1.1.3 assessment-plan JSON document to this path'
+    required: false
+    default: ''
+  export-oscal-poam:
+    description: 'Write an OSCAL 1.1.3 POA&M JSON document to this path; skipped when there are no non-satisfied findings'
+    required: false
+    default: ''
+  oscal-plan-href:
+    description: 'Assessment-plan URL for the OSCAL import-ap reference (default: urn:pagerwesi:assessment-plan:<provider>)'
+    required: false
+    default: ''
+  oscal-ssp-href:
+    description: 'System security plan URL for the OSCAL assessment-plan and POA&M import-ssp reference (default: urn:pagerwesi:ssp:<provider>)'
+    required: false
+    default: ''
   log-level:
     description: 'Log level (debug, info, warning, error)'
     required: false
@@ -28,6 +48,15 @@ outputs:
   report:
     description: 'Path of the written report'
     value: ${{ steps.audit.outputs.report }}
+  oscal:
+    description: 'Path of the written OSCAL assessment-results document, when requested'
+    value: ${{ steps.audit.outputs.oscal }}
+  oscal_plan:
+    description: 'Path of the written OSCAL assessment-plan document, when requested'
+    value: ${{ steps.audit.outputs.oscal_plan }}
+  oscal_poam:
+    description: 'Path of the written OSCAL POA&M document, when requested and written'
+    value: ${{ steps.audit.outputs.oscal_poam }}
 runs:
   using: 'composite'
   steps:
@@ -53,6 +82,11 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         ENDPOINTS: ${{ inputs.endpoints }}
         FORMAT: ${{ inputs.format }}
+        EXPORT_OSCAL: ${{ inputs.export-oscal }}
+        EXPORT_OSCAL_PLAN: ${{ inputs.export-oscal-plan }}
+        EXPORT_OSCAL_POAM: ${{ inputs.export-oscal-poam }}
+        OSCAL_PLAN_HREF: ${{ inputs.oscal-plan-href }}
+        OSCAL_SSP_HREF: ${{ inputs.oscal-ssp-href }}
         LOG_LEVEL: ${{ inputs.log-level }}
       run: |
         case "$FORMAT" in
@@ -60,10 +94,28 @@ runs:
           json|sarif|html) report="pagerwesi-report.$FORMAT" ;;
           *) echo "::error::unsupported format: $FORMAT"; exit 2 ;;
         esac
+        # Export paths become GITHUB_OUTPUT values, so reject embedded newlines
+        # before any output is written. Each path still reaches the CLI as one
+        # argv element through the quoted array below.
+        for export_path in "$EXPORT_OSCAL" "$EXPORT_OSCAL_PLAN" "$EXPORT_OSCAL_POAM"; do
+          case "$export_path" in
+            *$'\n'*|*$'\r'*) echo "::error::OSCAL export paths must not contain newlines"; exit 2 ;;
+          esac
+        done
         echo "report=$report" >> "$GITHUB_OUTPUT"
         args=("$PROVIDER" --format "$FORMAT" --output "$report" --log-level "$LOG_LEVEL")
         if [ -n "$SCAN_PATH" ]; then args+=(--path "$SCAN_PATH"); fi
         if [ -n "$ENDPOINTS" ]; then args+=(--endpoints "$ENDPOINTS"); fi
+        if [ -n "$EXPORT_OSCAL" ]; then args+=(--export-oscal "$EXPORT_OSCAL"); fi
+        if [ -n "$EXPORT_OSCAL_PLAN" ]; then args+=(--export-oscal-plan "$EXPORT_OSCAL_PLAN"); fi
+        if [ -n "$EXPORT_OSCAL_POAM" ]; then args+=(--export-oscal-poam "$EXPORT_OSCAL_POAM"); fi
+        if [ -n "$OSCAL_PLAN_HREF" ]; then args+=(--oscal-plan-href "$OSCAL_PLAN_HREF"); fi
+        if [ -n "$OSCAL_SSP_HREF" ]; then args+=(--oscal-ssp-href "$OSCAL_SSP_HREF"); fi
+        # Record export outputs before the audit runs so a nonzero audit exit
+        # code still lets the upload steps publish files the CLI already wrote.
+        if [ -n "$EXPORT_OSCAL" ]; then echo "oscal=$EXPORT_OSCAL" >> "$GITHUB_OUTPUT"; fi
+        if [ -n "$EXPORT_OSCAL_PLAN" ]; then echo "oscal_plan=$EXPORT_OSCAL_PLAN" >> "$GITHUB_OUTPUT"; fi
+        if [ -n "$EXPORT_OSCAL_POAM" ]; then echo "oscal_poam=$EXPORT_OSCAL_POAM" >> "$GITHUB_OUTPUT"; fi
         "$RUNNER_TEMP/pagerwesi/bin/pagerwesi" "${args[@]}"
     - name: Upload report
       if: ${{ !cancelled() && steps.audit.outputs.report != '' }}
@@ -71,6 +123,25 @@ runs:
       with:
         name: pagerwesi-audit-report
         path: ${{ steps.audit.outputs.report }}
+    - name: Upload OSCAL assessment results
+      if: ${{ !cancelled() && steps.audit.outputs.oscal != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: pagerwesi-oscal-results
+        path: ${{ steps.audit.outputs.oscal }}
+    - name: Upload OSCAL assessment plan
+      if: ${{ !cancelled() && steps.audit.outputs.oscal_plan != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: pagerwesi-oscal-plan
+        path: ${{ steps.audit.outputs.oscal_plan }}
+    - name: Upload OSCAL POA&M
+      if: ${{ !cancelled() && steps.audit.outputs.oscal_poam != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: pagerwesi-oscal-poam
+        path: ${{ steps.audit.outputs.oscal_poam }}
+        if-no-files-found: warn
     - name: Comment PR
       if: ${{ !cancelled() && github.event_name == 'pull_request' && inputs.format == 'text' && steps.audit.outputs.report != '' }}
       # Fork and Dependabot PRs get a read-only token; the audit result still stands.

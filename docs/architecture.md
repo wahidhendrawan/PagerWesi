@@ -20,7 +20,8 @@ PagerWesi audits security baselines across operating systems, cloud providers (A
 | `policy.py` | JSON Schema policy loader/validator; exclusions and overrides |
 | `custom_controls.py` | YAML-defined user controls without forking |
 | `compliance.py` | Evidence export for SOC 2 / PCI-DSS frameworks |
-| `oscal.py` | OSCAL 1.1.3 assessment-results export (observations, findings, risks, remediations) |
+| `oscal.py` | OSCAL 1.1.3 assessment-results, assessment-plan, and POA&M export (observations, findings, risks, remediations, tasks, POA&M items) |
+| `security_findings.py` | Native security-findings v0.1 bundle export (findings, evidence, summary) |
 | `coverage.py` | Per-provider audit/plan/apply/rollback/playbook coverage matrix and reports |
 | `remediation.py` | Playbook generator (Terraform / CloudFormation) from plan manifests |
 | `html_report.py`, `dashboard_gen.py` | Self-contained HTML report + static dashboard site |
@@ -51,7 +52,7 @@ module.run_audit(args) → list[Finding]
   ↓
 renderers: text | json | sarif | html
   ↓
-[optional] change_manifest / plan_manifest / dashboard / compliance evidence / OSCAL export
+[optional] change_manifest / plan_manifest / dashboard / compliance evidence / OSCAL or security-findings export
   ↓
 exit_code(): 0 pass, 1 fail, 2 error
 ```
@@ -114,8 +115,10 @@ pagerwesi all --format html --output reports/dashboard.html
 pagerwesi aws --generate-dashboard reports/site
 pagerwesi aws --export-compliance soc2
 
-# OSCAL assessment results and coverage matrix
+# OSCAL documents, shared findings bundle, and coverage matrix
 pagerwesi aws --export-oscal reports/aws-oscal.json --oscal-plan-href https://example.invalid/plan.json
+pagerwesi aws --export-oscal-plan reports/aws-oscal-plan.json --export-oscal-poam reports/aws-oscal-poam.json
+pagerwesi aws --export-security-findings reports/aws-findings.bundle.json
 pagerwesi coverage --format json --output reports/coverage.json
 
 # Agent mode
@@ -152,8 +155,9 @@ CI (`.github/workflows/`) exercises Python 3.10/3.12, Ruff, pytest coverage, She
 5. **New output format**: Add renderer to `core.py` renderers dict and CLI `--format` choices
 6. **Compliance framework**: Extend `compliance.py:export_evidence()` with a new framework key and mapping in `docs/compliance-mapping.json`
 7. **OSCAL mapping**: Adjust `oscal.py` status/field mapping; schema validation lives in `tests/test_oscal.py`
-8. **Coverage declarations**: Add apply/rollback/playbook capabilities in `coverage.py`, then run `make docs`
-9. **New OS**: Add a `<os>/harden.sh` (or `.ps1`) script following the `--mode audit|plan|apply` convention
+8. **Shared findings mapping**: Adjust `security_findings.py` status/field mapping; schema validation and adapter parity live in `tests/test_security_findings.py`
+9. **Coverage declarations**: Add apply/rollback/playbook capabilities in `coverage.py`, then run `make docs`
+10. **New OS**: Add a `<os>/harden.sh` (or `.ps1`) script following the `--mode audit|plan|apply` convention
 
 ## Safety Model
 

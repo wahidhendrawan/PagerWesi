@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Added OSCAL 1.1.3 `assessment-plan` (`--export-oscal-plan`, `--oscal-ssp-href`) and
+  `plan-of-action-and-milestones` / POA&M (`--export-oscal-poam`) exports. The plan lists the
+  in-scope controls (including skipped ones) with one task per control; the POA&M contains one
+  item per non-satisfied finding and is skipped when there are no open items. Both reuse the
+  deterministic finding, observation, risk, and remediation UUIDs from `assessment-results`.
+  Output is validated in tests against the vendored NIST OSCAL 1.1.3 Assessment Plan and POA&M
+  JSON Schemas.
+- Added a native `security-findings` v0.1 bundle export (`--export-security-findings`) for
+  provider audits, `all`, and `report`. `fail`/`error`/`manual` become open findings with one
+  evidence record each; `pass`/`skip` are counted in `attributes.filter`. The mapping matches the
+  security-findings PagerWesi adapter, adds a `:2` suffix for duplicate control/resource pairs,
+  and is validated against the vendored v0.1 finding/evidence/bundle schemas.
+- Extended the composite GitHub Action with `export-oscal`, `export-oscal-plan`,
+  `export-oscal-poam`, `oscal-plan-href`, and `oscal-ssp-href` inputs plus `oscal`, `oscal_plan`,
+  and `oscal_poam` outputs and artifact uploads.
 - Added OSCAL 1.1.3 `assessment-results` export (`--export-oscal`, `--oscal-plan-href`) for
   provider audits, `all`, and `report`. Findings map to observations, findings, open risks, and
   remediation recommendations with deterministic UUIDv5 identifiers. Output is validated in tests

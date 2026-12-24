@@ -109,20 +109,41 @@ Validate downstream ingestion against [finding.schema.json](finding.schema.json)
 lowercase status and severity values and include stable fields for resource, evidence, remediation,
 plan/change flags, and before/after values.
 
-## OSCAL Assessment Results
+## OSCAL Assessment Documents
 
-Export findings as an OSCAL 1.1.3 `assessment-results` document for GRC and evidence tooling:
+Export findings as OSCAL 1.1.3 `assessment-results`, `assessment-plan`, and POA&M documents for
+GRC and evidence tooling:
 
 ```bash
-pagerwesi aws --export-oscal reports/aws-oscal.json
-pagerwesi all --format json --output reports/unified.json --export-oscal reports/oscal.json
+pagerwesi aws --export-oscal reports/aws-oscal.json \
+  --export-oscal-plan reports/aws-oscal-plan.json \
+  --export-oscal-poam reports/aws-oscal-poam.json
+pagerwesi all --format json --output reports/unified.json \
+  --export-oscal reports/oscal.json \
+  --export-oscal-plan reports/oscal-plan.json \
+  --export-oscal-poam reports/oscal-poam.json
 pagerwesi report --input findings.json --export-oscal reports/oscal.json
 ```
 
 `fail`, `error`, and `manual` results become findings and open risks; `pass` results become
-satisfied findings; `skip` results are counted in properties. Set `--oscal-plan-href` to the
-assessment-plan URL used by your organization rather than the default placeholder URN. See
-[oscal.md](oscal.md) for the full mapping and limitations.
+satisfied findings; `skip` results are counted in properties. The plan lists the in-scope
+controls (including skipped ones) and one task per control. The POA&M contains one item per
+non-satisfied finding and is skipped when there are no open items. Set `--oscal-plan-href` to the
+assessment-plan URL used by your organization and `--oscal-ssp-href` to your SSP URL rather than
+the default placeholder URNs. See [oscal.md](oscal.md) for the full mapping and limitations.
+
+## Shared `security-findings` Bundle
+
+Export a native [security-findings](security-findings.md) v0.1 bundle for cross-tool ingestion:
+
+```bash
+pagerwesi aws --export-security-findings reports/aws-findings.bundle.json
+pagerwesi report --input findings.json --export-security-findings reports/findings.bundle.json
+```
+
+`fail`, `error`, and `manual` results become open findings with one evidence record each; `pass`
+and `skip` results are counted in `attributes.filter`. See
+[security-findings.md](security-findings.md) for the mapping and limitations.
 
 ## Coverage and Remediation Matrix
 

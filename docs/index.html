@@ -52,7 +52,7 @@
             <span>Plan manifests</span>
             <span>AWS rollback</span>
             <span>SARIF/JSON</span>
-            <span>OSCAL evidence</span>
+            <span>OSCAL &amp; shared findings</span>
             <span>Secure logging</span>
             <span>Container image</span>
           </div>
@@ -83,7 +83,7 @@ Summary: pass=18, fail=2, error=0, skip=0, manual=0</code></pre>
         </div>
         <div>
           <strong>8</strong>
-          <span>Outputs: text, JSON, SARIF, HTML, OSCAL, manifests, coverage, container</span>
+          <span>Outputs: text, JSON, SARIF, HTML, OSCAL, security-findings v0.1, manifests, coverage, container</span>
         </div>
         <div>
           <strong>358</strong>
@@ -140,9 +140,10 @@ Summary: pass=18, fail=2, error=0, skip=0, manual=0</code></pre>
           <article class="card">
             <h3>OSCAL and coverage evidence</h3>
             <p>
-              Export an OSCAL 1.1.3 assessment-results document with observations, findings, open
-              risks, and remediation recommendations. A generated coverage matrix shows audit,
-              plan, apply, rollback, and playbook support per provider.
+              Export OSCAL 1.1.3 assessment-results, assessment-plan, and POA&M documents with
+              observations, findings, open risks, remediation recommendations, and per-control
+              tasks. A native security-findings v0.1 bundle supports cross-tool ingestion, and a
+              generated coverage matrix shows audit, plan, apply, rollback, and playbook support.
             </p>
           </article>
           <article class="card">
@@ -288,6 +289,7 @@ pagerwesi aws --format json --output reports/aws.json</code></pre>
             <li>Evidence-driven remediation workflows</li>
             <li>SARIF ingestion into GitHub code scanning</li>
             <li>OSCAL evidence export and coverage reporting</li>
+            <li>Shared security-findings v0.1 bundles across tools</li>
             <li>CI/CD pipeline security gates</li>
           </ul>
           <a class="button primary wide" href="quickstart.md">Open quickstart</a>
@@ -307,6 +309,7 @@ pagerwesi aws --format json --output reports/aws.json</code></pre>
         <a href="quickstart.md">Quickstart</a>
         <a href="versions.md">Versions</a>
         <a href="oscal.md">OSCAL</a>
+        <a href="security-findings.md">Findings bundle</a>
         <a href="coverage.md">Coverage</a>
         <a href="compliance-mapping.json">Compliance Mapping</a>
         <a href="https://github.com/wahidhendrawan/PagerWesi">GitHub</a>
