@@ -21,7 +21,7 @@ before using apply mode.
 |---|---|
 | **HTML Reports** | Self-contained HTML dashboard with severity charts, finding tables, and download support |
 | **CIS Compliance** | Score findings against SOC2, PCI-DSS, and custom control frameworks |
-| **OSCAL Export** | OSCAL 1.1.3 assessment-results, assessment-plan, and POA&M JSON with observations, findings, risks, and remediation guidance |
+| **OSCAL Export** | OSCAL 1.1.3 assessment-results, assessment-plan, and POA&M JSON with observations, findings, risks, evidence attachments/hashes/signatures, full-registry plans, and POA&M lifecycle state |
 | **Shared Findings** | Native security-findings v0.1 bundle (`--export-security-findings`) for cross-tool ingestion |
 | **Coverage Matrix** | Per-provider audit, plan, apply, rollback, and playbook coverage with framework mapping counts |
 | **Multi-Provider** | AWS, Azure, GCP, Kubernetes, Docker, Terraform, OS baselines, network, TLS, secrets scanning |
@@ -208,14 +208,17 @@ passed to the CLI and uploaded as separate artifacts.
     format: text        # text, json, sarif, html
     export-oscal: reports/oscal.json             # optional assessment-results export
     export-oscal-plan: reports/oscal-plan.json   # optional assessment-plan export
-    export-oscal-poam: reports/oscal-poam.json   # optional POA&M; skipped when no open findings
+    export-oscal-poam: reports/oscal-poam.json   # optional POA&M; skipped when no open/closed items
+    oscal-plan-scope: registry                   # registry (default) or findings
+    # oscal-evidence-manifest / oscal-poam-lifecycle add evidence attachments and POA&M state
     # oscal-plan-href / oscal-ssp-href override the placeholder references
 ```
 
 Cloud providers read credentials from the job environment, as the CLI does. The step fails when
 the audit reports failed controls. OSCAL artifacts are named `pagerwesi-oscal-results`,
 `pagerwesi-oscal-plan`, and `pagerwesi-oscal-poam`; the step outputs are `oscal`, `oscal_plan`,
-and `oscal_poam`.
+and `oscal_poam`. When results and plan are written together, `import-ap` is auto-linked to the
+generated plan's relative path unless `oscal-plan-href` overrides it.
 
 ## Kubernetes
 
@@ -388,12 +391,34 @@ pagerwesi report --input findings.json --export-oscal reports/oscal.json \
 `--export-oscal` writes `assessment-results`; `fail`, `error`, and `manual` results become OSCAL
 findings and open risks with remediation recommendations, `pass` results become satisfied
 findings, and `skip` results are counted in properties because OSCAL objective status only
-expresses satisfied or not-satisfied. `--export-oscal-plan` writes an `assessment-plan` with the
-planned control scope and one task per control. `--export-oscal-poam` writes a POA&M with one
-item per non-satisfied finding and is skipped when there are no open items. IDs are deterministic
-UUIDv5 values shared across the three documents. Set `--oscal-plan-href` to point `import-ap` at
-your assessment plan and `--oscal-ssp-href` to override the placeholder SSP reference. See
-[docs/oscal.md](docs/oscal.md) for the field mapping, validation, and limitations.
+expresses satisfied or not-satisfied. `--export-oscal-plan` writes an `assessment-plan` whose
+default scope is the full PagerWesi control registry for the provider (with one task per
+control, marked `pagerwesi-observed`); use `--oscal-plan-scope findings` or `--control` to narrow
+it. `--export-oscal-poam` writes a POA&M with one item per non-satisfied finding plus any
+closed lifecycle record, and is skipped when there are no open or closed items.
+
+Optional sidecar inputs add evidence and lifecycle state:
+
+```bash
+# Attach evidence files with SHA-256 hashes and detached signature metadata
+pagerwesi report --input findings.json \
+  --oscal-evidence-manifest evidence/manifest.yml \
+  --export-oscal reports/oscal.json --export-oscal-poam reports/oscal-poam.json
+
+# Track POA&M status, owners, deadlines, milestones, history, and closure
+pagerwesi report --input findings.json \
+  --oscal-poam-lifecycle evidence/poam-lifecycle.yml \
+  --export-oscal-poam reports/oscal-poam.json
+```
+
+Evidence is emitted as `back-matter` resources (base64 content, SHA-256 properties, optional
+`rlinks` hashes, and signature properties) referenced from observation `relevant-evidence`.
+Lifecycle records map to OSCAL risk status/deadline, remediation lifecycle and milestone tasks,
+and `risk-log` history/closure entries. IDs are deterministic UUIDv5 values shared across the
+three documents. When results and plan are exported together, `import-ap` points at the generated
+plan's relative path unless `--oscal-plan-href` is set; set `--oscal-ssp-href` to override the
+placeholder SSP reference. Invalid hrefs or sidecar files fail with exit code 2. See
+[docs/oscal.md](docs/oscal.md) for the formats, field mapping, validation, and limitations.
 
 For the shared findings/evidence format, export a native `security-findings` v0.1 bundle:
 

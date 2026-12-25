@@ -126,11 +126,27 @@ pagerwesi report --input findings.json --export-oscal reports/oscal.json
 ```
 
 `fail`, `error`, and `manual` results become findings and open risks; `pass` results become
-satisfied findings; `skip` results are counted in properties. The plan lists the in-scope
-controls (including skipped ones) and one task per control. The POA&M contains one item per
-non-satisfied finding and is skipped when there are no open items. Set `--oscal-plan-href` to the
-assessment-plan URL used by your organization and `--oscal-ssp-href` to your SSP URL rather than
-the default placeholder URNs. See [oscal.md](oscal.md) for the full mapping and limitations.
+satisfied findings; `skip` results are counted in properties. The plan defaults to every control
+in the PagerWesi registry for the provider and one task per control; use `--oscal-plan-scope
+findings` or `--control` to narrow it. The POA&M contains one item per non-satisfied finding plus
+any satisfied finding closed through `--oscal-poam-lifecycle`, and is skipped when there are no
+open or closed items.
+
+Add evidence attachments with hashes and detached signatures via `--oscal-evidence-manifest`, and
+POA&M status/owner/deadline/milestone/history/closure state via `--oscal-poam-lifecycle`:
+
+```bash
+pagerwesi report --input findings.json \
+  --oscal-evidence-manifest evidence/manifest.yml \
+  --oscal-poam-lifecycle evidence/poam-lifecycle.yml \
+  --export-oscal reports/oscal.json \
+  --export-oscal-poam reports/oscal-poam.json
+```
+
+When results and plan are written together, `import-ap` is auto-linked to the generated plan's
+relative path unless `--oscal-plan-href` overrides it. Set `--oscal-ssp-href` to your SSP URL
+rather than the default placeholder URN. See [oscal.md](oscal.md) for manifest/lifecycle formats,
+the full mapping, and limitations.
 
 ## Shared `security-findings` Bundle
 

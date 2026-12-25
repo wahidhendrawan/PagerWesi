@@ -3,10 +3,13 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import quote
 
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -24,6 +27,18 @@ from cloud.core import (
 )
 from cloud.html_report import render_html
 from cloud.logging_config import get_logger
+from cloud.oscal import (
+    EvidenceManifest,
+    LifecycleKey,
+    NoPOAMItemsError,
+    OSCALInputError,
+    PoamLifecycleItem,
+    export_oscal,
+    export_oscal_plan,
+    export_oscal_poam,
+    load_evidence_manifest,
+    load_poam_lifecycle,
+)
 from cloud.policy import load_policy
 from cloud.providers import PROVIDERS
 
@@ -134,6 +149,25 @@ def build_parser() -> argparse.ArgumentParser:
         "import-ssp href (default: urn:pagerwesi:ssp:<provider>)",
     )
     parser.add_argument(
+        "--oscal-plan-scope",
+        choices=["registry", "findings"],
+        default="registry",
+        help="Assessment-plan scope: the full control registry (default) or only the "
+        "controls present in the findings",
+    )
+    parser.add_argument(
+        "--oscal-evidence-manifest",
+        type=Path,
+        help="YAML/JSON evidence manifest with attachments, SHA-256 digests, and detached "
+        "signatures for OSCAL assessment-results and POA&M observations",
+    )
+    parser.add_argument(
+        "--oscal-poam-lifecycle",
+        type=Path,
+        help="YAML/JSON POA&M lifecycle file (status, owner, deadline, milestones, history, "
+        "closure) applied to the OSCAL POA&M export",
+    )
+    parser.add_argument(
         "--export-security-findings", type=Path,
         help="Write a native security-findings v0.1 bundle JSON document to this path",
     )
@@ -192,6 +226,44 @@ def write_report(findings: list[Finding], report_format: str, stream: TextIO) ->
     renderers[report_format](findings, stream)
 
 
+def _relative_href(target: Path, source: Path) -> str:
+    """Return a relative, percent-encoded URI reference from source to target."""
+    target_path = target.expanduser().resolve()
+    source_dir = source.expanduser().resolve().parent
+    try:
+        relative = os.path.relpath(target_path, source_dir)
+    except ValueError:  # pragma: no cover - different drives on Windows
+        return target_path.as_uri()
+    return quote(Path(relative).as_posix(), safe="/")
+
+
+def _load_oscal_inputs(
+    args: argparse.Namespace,
+) -> tuple[
+    EvidenceManifest | None,
+    dict[LifecycleKey, PoamLifecycleItem] | None,
+]:
+    if args.oscal_poam_lifecycle is not None and args.export_oscal_poam is None:
+        raise ValueError("--oscal-poam-lifecycle requires --export-oscal-poam")
+    if args.oscal_evidence_manifest is not None and not (
+        args.export_oscal or args.export_oscal_poam
+    ):
+        raise ValueError(
+            "--oscal-evidence-manifest requires --export-oscal or --export-oscal-poam"
+        )
+    evidence_manifest = (
+        load_evidence_manifest(args.oscal_evidence_manifest)
+        if args.oscal_evidence_manifest is not None
+        else None
+    )
+    poam_lifecycle = (
+        load_poam_lifecycle(args.oscal_poam_lifecycle)
+        if args.oscal_poam_lifecycle is not None
+        else None
+    )
+    return evidence_manifest, poam_lifecycle
+
+
 def write_oscal(
     findings: list[Finding],
     export_path: Path | None,
@@ -201,36 +273,95 @@ def write_oscal(
     plan_path: Path | None = None,
     poam_path: Path | None = None,
     ssp_href: str | None = None,
+    plan_scope: str = "registry",
+    planned_controls: Sequence[str] | None = None,
+    evidence_manifest: EvidenceManifest | None = None,
+    poam_lifecycle: dict[LifecycleKey, PoamLifecycleItem] | None = None,
 ) -> None:
-    from cloud.oscal import (
-        NoPOAMItemsError,
-        export_oscal,
-        export_oscal_plan,
-        export_oscal_poam,
-    )
+    outputs = [
+        path for path in (export_path, plan_path, poam_path) if path is not None
+    ]
+    resolved = [path.expanduser().resolve() for path in outputs]
+    if len(set(resolved)) != len(resolved):
+        raise OSCALInputError("OSCAL export paths must point to distinct files")
 
+    generated_at = datetime.now(timezone.utc)
+    effective_plan_href = plan_href
+    if not effective_plan_href and export_path is not None and plan_path is not None:
+        effective_plan_href = _relative_href(plan_path, export_path)
+    planned = list(planned_controls) if planned_controls else None
+
+    rendered_results: str | None = None
     if export_path is not None:
-        export_path.parent.mkdir(parents=True, exist_ok=True)
-        export_path.write_text(
-            export_oscal(findings, provider=provider, plan_href=plan_href),
-            encoding="utf-8",
+        rendered_results = export_oscal(
+            findings,
+            provider=provider,
+            plan_href=effective_plan_href,
+            generated_at=generated_at,
+            evidence_manifest=evidence_manifest,
         )
+    rendered_plan: str | None = None
     if plan_path is not None:
-        plan_path.parent.mkdir(parents=True, exist_ok=True)
-        plan_path.write_text(
-            export_oscal_plan(findings, provider=provider, ssp_href=ssp_href),
-            encoding="utf-8",
+        rendered_plan = export_oscal_plan(
+            findings,
+            provider=provider,
+            ssp_href=ssp_href,
+            generated_at=generated_at,
+            scope=plan_scope,
+            planned_controls=planned,
         )
+    rendered_poam: str | None = None
     if poam_path is not None:
         try:
-            rendered = export_oscal_poam(
-                findings, provider=provider, ssp_href=ssp_href
+            rendered_poam = export_oscal_poam(
+                findings,
+                provider=provider,
+                ssp_href=ssp_href,
+                generated_at=generated_at,
+                lifecycle=poam_lifecycle,
+                evidence_manifest=evidence_manifest,
             )
         except NoPOAMItemsError as exc:
             print(f"[!] OSCAL POA&M not written: {exc}", file=sys.stderr)
-        else:
-            poam_path.parent.mkdir(parents=True, exist_ok=True)
-            poam_path.write_text(rendered, encoding="utf-8")
+
+    for path, rendered in (
+        (export_path, rendered_results),
+        (plan_path, rendered_plan),
+        (poam_path, rendered_poam),
+    ):
+        if path is None or rendered is None:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rendered, encoding="utf-8")
+
+
+def _export_oscal(
+    args: argparse.Namespace,
+    findings: list[Finding],
+    provider: str | None,
+    *,
+    evidence_manifest: EvidenceManifest | None,
+    poam_lifecycle: dict[LifecycleKey, PoamLifecycleItem] | None,
+    planned_controls: Sequence[str] | None = None,
+) -> int | None:
+    try:
+        write_oscal(
+            findings,
+            args.export_oscal,
+            provider,
+            args.oscal_plan_href,
+            plan_path=args.export_oscal_plan,
+            poam_path=args.export_oscal_poam,
+            ssp_href=args.oscal_ssp_href,
+            plan_scope=args.oscal_plan_scope,
+            planned_controls=planned_controls,
+            evidence_manifest=evidence_manifest,
+            poam_lifecycle=poam_lifecycle,
+        )
+    except OSCALInputError as exc:
+        print(f"[x] {exc}", file=sys.stderr)
+        return 2
+    return None
 
 
 def write_security_findings(
@@ -259,6 +390,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         json_output=getattr(args, "log_json", False),
         log_file=str(args.log_file) if getattr(args, "log_file", None) else None,
     )
+
+    try:
+        evidence_manifest, poam_lifecycle = _load_oscal_inputs(args)
+    except (OSError, ValueError) as exc:
+        print(f"[x] {exc}", file=sys.stderr)
+        return 2
 
     if args.provider == "coverage":
         if args.policy_action:
@@ -327,15 +464,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 write_report(saved, args.format, stream)
         else:
             write_report(saved, args.format, sys.stdout)
-        write_oscal(
+        error = _export_oscal(
+            args,
             saved,
-            args.export_oscal,
             None,
-            args.oscal_plan_href,
-            plan_path=args.export_oscal_plan,
-            poam_path=args.export_oscal_poam,
-            ssp_href=args.oscal_ssp_href,
+            evidence_manifest=evidence_manifest,
+            poam_lifecycle=poam_lifecycle,
         )
+        if error is not None:
+            return error
         write_security_findings(saved, args.export_security_findings)
         return exit_code(saved)
     if args.agent:
@@ -434,15 +571,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 + "\n",
                 encoding="utf-8",
             )
-        write_oscal(
+        error = _export_oscal(
+            args,
             findings,
-            args.export_oscal,
             "all",
-            args.oscal_plan_href,
-            plan_path=args.export_oscal_plan,
-            poam_path=args.export_oscal_poam,
-            ssp_href=args.oscal_ssp_href,
+            evidence_manifest=evidence_manifest,
+            poam_lifecycle=poam_lifecycle,
+            planned_controls=args.control or None,
         )
+        if error is not None:
+            return error
         write_security_findings(findings, args.export_security_findings)
         return exit_code(findings)
 
@@ -498,15 +636,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             sys.stdout.write(evidence)
-    write_oscal(
+    error = _export_oscal(
+        args,
         findings,
-        args.export_oscal,
         args.provider,
-        args.oscal_plan_href,
-        plan_path=args.export_oscal_plan,
-        poam_path=args.export_oscal_poam,
-        ssp_href=args.oscal_ssp_href,
+        evidence_manifest=evidence_manifest,
+        poam_lifecycle=poam_lifecycle,
+        planned_controls=args.control or None,
     )
+    if error is not None:
+        return error
     write_security_findings(findings, args.export_security_findings)
     if args.generate_dashboard:
         from cloud.dashboard_gen import generate_dashboard
