@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -7,18 +9,24 @@ from unittest.mock import MagicMock, patch
 import jsonschema
 import pytest
 
+from cloud.control_registry import CONTROL_METADATA
 from cloud.core import Finding, Severity, Status
+from cloud.coverage import provider_for_control
 from cloud.main import main
 from cloud.oscal import (
     DEFAULT_PLAN_HREF,
     DEFAULT_SSP_HREF,
     OSCAL_VERSION,
     NoPOAMItemsError,
+    OSCALInputError,
+    PoamLifecycleItem,
     assessment_plan,
     assessment_results,
     export_oscal,
     export_oscal_plan,
     export_oscal_poam,
+    load_evidence_manifest,
+    load_poam_lifecycle,
     plan_of_action_and_milestones,
 )
 
@@ -151,6 +159,57 @@ def _plan(document: dict) -> dict:
 
 def _poam(document: dict) -> dict:
     return document["plan-of-action-and-milestones"]
+
+
+def _registry_controls(provider: str) -> list[str]:
+    return sorted(
+        control_id
+        for control_id in CONTROL_METADATA
+        if provider == "all" or provider_for_control(control_id) == provider
+    )
+
+
+def _write_yaml(path: Path, content: str) -> Path:
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _write_evidence_fixture(
+    tmp_path: Path,
+    *,
+    content: bytes = b'{"BlockPublicAcls": false}\n',
+    signature: bytes = b"detached-signature",
+    extra: str = "",
+) -> tuple[Path, Path, str]:
+    evidence = tmp_path / "evidence" / "aws-s3-001.json"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    evidence.write_bytes(content)
+    signature_path = tmp_path / "evidence" / "aws-s3-001.sig"
+    signature_path.write_bytes(signature)
+    manifest = _write_yaml(
+        tmp_path / "evidence.yml",
+        f"""version: 1
+attachments:
+  - control_id: AWS-S3-001
+    resource: "aws:account:123456789012"
+    title: "S3 public access block response"
+    description: "Raw S3 account public access block response"
+    path: evidence/aws-s3-001.json
+    href: "https://example.test/evidence/aws-s3-001.json"
+    media_type: application/json
+    signature:
+      algorithm: Ed25519
+      path: evidence/aws-s3-001.sig
+      key_id: "kms://alias/pagerwesi-evidence"
+      signed_at: 2026-12-24T10:00:00Z
+      signer: "Security team"
+{extra}""",
+    )
+    return manifest, evidence, hashlib.sha256(content).hexdigest()
+
+
+def _write_lifecycle_fixture(tmp_path: Path, content: str) -> Path:
+    return _write_yaml(tmp_path / "lifecycle.yml", content)
 
 
 def test_oscal_export_validates_against_official_schema():
@@ -512,17 +571,13 @@ def test_oscal_plan_validates_against_official_schema():
     metadata_props = _props(metadata)
     assert metadata_props["pagerwesi-tool"] == "PagerWesi"
     assert metadata_props["pagerwesi-provider"] == "all"
-    assert metadata_props["pagerwesi-planned-controls"] == "5"
+    assert metadata_props["pagerwesi-planned-controls"] == str(len(CONTROL_METADATA))
+    assert metadata_props["pagerwesi-observed-controls"] == "5"
+    assert metadata_props["pagerwesi-plan-scope"] == "registry"
 
     assert plan["import-ssp"]["href"] == DEFAULT_SSP_HREF.format(provider="all")
     reviewed = plan["reviewed-controls"]["control-selections"][0]["include-controls"]
-    assert [item["control-id"] for item in reviewed] == [
-        "AWS-S3-001",
-        "AWS-S3-004",
-        "GCP-IAM-002",
-        "GCP-SEC-001",
-        "LINUX-SSH-001",
-    ]
+    assert [item["control-id"] for item in reviewed] == _registry_controls("all")
 
     platforms = plan["assessment-assets"]["assessment-platforms"]
     assert len(platforms) == 1
@@ -530,7 +585,7 @@ def test_oscal_plan_validates_against_official_schema():
     assert _props(platforms[0])["pagerwesi-tool-version"] == "0.10.1"
     assert UUID_PATTERN.match(platforms[0]["uuid"])
 
-    assert len(plan["tasks"]) == 5
+    assert len(plan["tasks"]) == len(CONTROL_METADATA)
     tasks = {_props(task)["pagerwesi-control-id"]: task for task in plan["tasks"]}
     assert sorted(tasks) == [item["control-id"] for item in reviewed]
     s3_task = tasks["AWS-S3-001"]
@@ -540,6 +595,11 @@ def test_oscal_plan_validates_against_official_schema():
     assert _props(s3_task)["pagerwesi-apply-behavior"] == "Enables all four settings"
     assert _props(s3_task)["nist-csf"] == "PR.DS"
     assert "iso-27001" in _props(s3_task)
+    assert _props(s3_task)["pagerwesi-observed"] == "true"
+    registry_only = tasks["AWS-S3-002"]
+    assert _props(registry_only)["pagerwesi-observed"] == "false"
+    assert registry_only["title"].startswith("Assess AWS-S3-002:")
+    assert _props(registry_only)["pagerwesi-apply-behavior"] == "Report only"
 
     uuids = _collect_uuids(document)
     assert len(uuids) == len(set(uuids))
@@ -547,22 +607,153 @@ def test_oscal_plan_validates_against_official_schema():
 
 
 def test_oscal_plan_empty_and_skip_only_findings_are_valid():
-    empty = json.loads(export_oscal_plan([], provider="aws", generated_at=FIXED_TIME))
-    _validate(empty, PLAN_SCHEMA_PATH)
-    plan = _plan(empty)
+    empty_findings = json.loads(
+        export_oscal_plan(
+            [], provider="aws", generated_at=FIXED_TIME, scope="findings"
+        )
+    )
+    _validate(empty_findings, PLAN_SCHEMA_PATH)
+    plan = _plan(empty_findings)
     assert plan["metadata"]["title"] == "PagerWesi assessment plan (aws)"
     assert _props(plan["metadata"])["pagerwesi-planned-controls"] == "0"
+    assert _props(plan["metadata"])["pagerwesi-plan-scope"] == "findings"
     assert "include-controls" not in plan["reviewed-controls"]["control-selections"][0]
     assert "tasks" not in plan
 
+    empty_registry = json.loads(
+        export_oscal_plan([], provider="aws", generated_at=FIXED_TIME)
+    )
+    _validate(empty_registry, PLAN_SCHEMA_PATH)
+    registry_plan = _plan(empty_registry)
+    aws_controls = _registry_controls("aws")
+    assert _props(registry_plan["metadata"])["pagerwesi-planned-controls"] == str(
+        len(aws_controls)
+    )
+    assert _props(registry_plan["metadata"])["pagerwesi-plan-scope"] == "registry"
+    assert [
+        item["control-id"]
+        for item in registry_plan["reviewed-controls"]["control-selections"][0][
+            "include-controls"
+        ]
+    ] == aws_controls
+    assert len(registry_plan["tasks"]) == len(aws_controls)
+    assert all(
+        _props(task)["pagerwesi-observed"] == "false"
+        for task in registry_plan["tasks"]
+    )
+
     skipped = json.loads(
         export_oscal_plan(
-            [sample_findings()[-1]], provider="aws", generated_at=FIXED_TIME
+            [sample_findings()[-1]],
+            provider="aws",
+            generated_at=FIXED_TIME,
+            scope="findings",
         )
     )
     _validate(skipped, PLAN_SCHEMA_PATH)
     assert _props(_plan(skipped)["metadata"])["pagerwesi-planned-controls"] == "1"
     assert _plan(skipped)["tasks"][0]["title"].startswith("Assess LINUX-SSH-001:")
+    assert _props(_plan(skipped)["tasks"][0])["pagerwesi-observed"] == "true"
+
+    skipped_registry = json.loads(
+        export_oscal_plan(
+            [sample_findings()[-1]], provider="aws", generated_at=FIXED_TIME
+        )
+    )
+    _validate(skipped_registry, PLAN_SCHEMA_PATH)
+    assert _props(_plan(skipped_registry)["metadata"])[
+        "pagerwesi-planned-controls"
+    ] == str(len(aws_controls) + 1)
+    assert _props(_plan(skipped_registry)["metadata"])[
+        "pagerwesi-observed-controls"
+    ] == "1"
+
+
+def test_oscal_plan_scope_registry_findings_explicit_and_custom():
+    aws_only = [
+        Finding(
+            "AWS-S3-001",
+            "Account-level S3 public access is blocked",
+            Status.PASS,
+            Severity.HIGH,
+            "aws:account:123456789012",
+            "enabled",
+        )
+    ]
+    registry = assessment_plan(aws_only, provider="aws", generated_at=FIXED_TIME)
+    assert _props(registry["metadata"])["pagerwesi-plan-scope"] == "registry"
+    assert _props(registry["metadata"])["pagerwesi-planned-controls"] == str(
+        len(_registry_controls("aws"))
+    )
+
+    findings_only = assessment_plan(
+        aws_only,
+        provider="aws",
+        generated_at=FIXED_TIME,
+        scope="findings",
+    )
+    assert _props(findings_only["metadata"])["pagerwesi-plan-scope"] == "findings"
+    assert [
+        item["control-id"]
+        for item in findings_only["reviewed-controls"]["control-selections"][0][
+            "include-controls"
+        ]
+    ] == ["AWS-S3-001"]
+
+    explicit = assessment_plan(
+        aws_only,
+        provider="aws",
+        generated_at=FIXED_TIME,
+        planned_controls=["AWS-S3-001", "AWS-S3-002"],
+    )
+    assert _props(explicit["metadata"])["pagerwesi-plan-scope"] == "explicit"
+    assert [
+        item["control-id"]
+        for item in explicit["reviewed-controls"]["control-selections"][0][
+            "include-controls"
+        ]
+    ] == ["AWS-S3-001", "AWS-S3-002"]
+    tasks = {_props(task)["pagerwesi-control-id"]: task for task in explicit["tasks"]}
+    assert _props(tasks["AWS-S3-001"])["pagerwesi-observed"] == "true"
+    assert _props(tasks["AWS-S3-002"])["pagerwesi-observed"] == "false"
+
+    custom = Finding(
+        "CUSTOM-001",
+        "Manual review required",
+        Status.FAIL,
+        Severity.LOW,
+        "host:web1",
+        "review required",
+        benchmark="Custom baseline",
+    )
+    with_custom = assessment_plan(
+        [custom], provider="aws", generated_at=FIXED_TIME, scope="findings"
+    )
+    assert [
+        item["control-id"]
+        for item in with_custom["reviewed-controls"]["control-selections"][0][
+            "include-controls"
+        ]
+    ] == ["CUSTOM-001"]
+    unknown = assessment_plan([custom], generated_at=FIXED_TIME)
+    assert _props(unknown["metadata"])["pagerwesi-plan-scope"] == "registry"
+    assert _props(unknown["metadata"])["pagerwesi-planned-controls"] == "1"
+
+
+def test_oscal_plan_scope_changes_document_uuid():
+    findings = sample_findings()
+    registry = assessment_plan(findings, provider="all", generated_at=FIXED_TIME)
+    findings_only = assessment_plan(
+        findings, provider="all", generated_at=FIXED_TIME, scope="findings"
+    )
+    assert registry["uuid"] != findings_only["uuid"]
+    task_ids = {
+        _props(task)["pagerwesi-control-id"]: task["uuid"]
+        for task in registry["tasks"]
+    }
+    assert [
+        task["uuid"] for task in findings_only["tasks"]
+    ] == [task_ids[_props(task)["pagerwesi-control-id"]] for task in findings_only["tasks"]]
 
 
 def test_oscal_plan_ssp_href_and_stable_task_identity():
@@ -846,6 +1037,7 @@ def test_export_oscal_cli_writes_plan_and_poam_for_provider(tmp_path, capsys):
     capsys.readouterr()
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     poam = json.loads(poam_path.read_text(encoding="utf-8"))
+    results = json.loads(results_path.read_text(encoding="utf-8"))
     _validate(plan, PLAN_SCHEMA_PATH)
     _validate(poam, POAM_SCHEMA_PATH)
     assert _plan(plan)["metadata"]["title"] == "PagerWesi assessment plan (aws)"
@@ -854,7 +1046,11 @@ def test_export_oscal_cli_writes_plan_and_poam_for_provider(tmp_path, capsys):
         for item in _plan(plan)["reviewed-controls"]["control-selections"][0][
             "include-controls"
         ]
-    ] == ["AWS-S3-001"]
+    ] == _registry_controls("aws")
+    assert _props(_plan(plan)["metadata"])["pagerwesi-plan-scope"] == "registry"
+    assert (
+        results["assessment-results"]["import-ap"]["href"] == "plan.json"
+    )
     assert _poam(poam)["metadata"]["title"] == (
         "PagerWesi plan of action and milestones (aws)"
     )
@@ -948,3 +1144,1295 @@ def test_oscal_poam_maps_manual_and_error_findings_without_evidence():
     assert remediation["lifecycle"] == "recommendation"
     assert remediation["description"] == "Grant read access and re-run."
     assert _props(poam["poam-items"][0])["pagerwesi-benchmark"] == "Custom baseline"
+
+
+LIFECYCLE_YAML = """version: 1
+items:
+  - control_id: AWS-S3-001
+    resource: "aws:account:123456789012"
+    status: remediating
+    deadline: 2027-02-15T00:00:00Z
+    owner: "Platform team"
+    milestones:
+      - title: Enable account-level S3 public access block
+        description: Apply all four settings.
+        due_date: 2027-01-15T00:00:00Z
+        status: in-progress
+      - title: Verify with retest
+        due_date: 2027-02-01T00:00:00Z
+        status: completed
+        completed_at: 2027-02-01T09:00:00Z
+    history:
+      - at: 2027-01-05T08:00:00Z
+        status: investigating
+        note: "Assigned to platform team"
+        actor: "security@example.test"
+  - control_id: AWS-S3-004
+    resource: "arn:aws:s3:::demo"
+    status: closed
+    deadline: 2027-01-31T00:00:00Z
+    owner: "Platform team"
+    milestones:
+      - title: Enable bucket-level S3 public access block
+        due_date: 2027-01-15T00:00:00Z
+        status: completed
+        completed_at: 2027-01-14T09:00:00Z
+    history:
+      - at: 2027-01-05T08:00:00Z
+        status: investigating
+        note: "Assigned to platform team"
+    closure:
+      closed_at: 2027-01-20T10:00:00Z
+      reason: "Retest passed; bucket block public access enabled"
+      evidence: "https://example.test/retests/43"
+      verified_by: "Security team"
+  - control_id: GCP-IAM-002
+    resource: "projects/demo"
+    status: deviation-requested
+    deadline: 2027-03-01T00:00:00Z
+    owner: "Cloud team"
+"""
+
+
+def test_evidence_manifest_attaches_back_matter_hash_and_signature(tmp_path):
+    manifest_path, evidence_path, expected_sha = _write_evidence_fixture(tmp_path)
+    manifest = load_evidence_manifest(manifest_path)
+    assert len(manifest.attachments) == 1
+    attachment = manifest.attachments[0]
+    assert attachment.control_id == "AWS-S3-001"
+    assert attachment.resource == "aws:account:123456789012"
+    assert attachment.occurrence == 1
+    assert attachment.sha256 == expected_sha
+    assert attachment.size == evidence_path.stat().st_size
+    assert attachment.content == evidence_path.read_bytes()
+    assert attachment.filename == "aws-s3-001.json"
+    assert attachment.href == "https://example.test/evidence/aws-s3-001.json"
+    assert attachment.signature is not None
+    assert attachment.signature.algorithm == "Ed25519"
+    assert base64.b64decode(attachment.signature.value) == b"detached-signature"
+    assert attachment.signature.signed_at == "2026-12-24T10:00:00Z"
+
+    document = json.loads(
+        export_oscal(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=manifest,
+        )
+    )
+    _validate(document)
+    assessment = document["assessment-results"]
+    resources = assessment["back-matter"]["resources"]
+    assert len(resources) == 1
+    resource = resources[0]
+    resource_props = _props(resource)
+    assert resource_props["pagerwesi-evidence-control-id"] == "AWS-S3-001"
+    assert resource_props["pagerwesi-evidence-resource"] == "aws:account:123456789012"
+    assert resource_props["pagerwesi-evidence-sha256"] == expected_sha
+    assert resource_props["pagerwesi-evidence-size"] == str(
+        evidence_path.stat().st_size
+    )
+    assert resource_props["pagerwesi-evidence-media-type"] == "application/json"
+    assert resource_props["pagerwesi-signature-algorithm"] == "Ed25519"
+    assert resource_props["pagerwesi-signature-value"] == attachment.signature.value
+    assert resource_props["pagerwesi-signature-key-id"] == (
+        "kms://alias/pagerwesi-evidence"
+    )
+    assert resource_props["pagerwesi-signature-signer"] == "Security team"
+    assert base64.b64decode(resource["base64"]["value"]) == evidence_path.read_bytes()
+    assert resource["base64"]["filename"] == "aws-s3-001.json"
+    assert resource["base64"]["media-type"] == "application/json"
+    assert resource["rlinks"] == [
+        {
+            "href": "https://example.test/evidence/aws-s3-001.json",
+            "media-type": "application/json",
+            "hashes": [{"algorithm": "SHA-256", "value": expected_sha}],
+        }
+    ]
+
+    result = _result(document)
+    observation = next(
+        item
+        for item in result["observations"]
+        if _props(item)["pagerwesi-control-id"] == "AWS-S3-001"
+    )
+    assert _props(observation)["pagerwesi-evidence-text-sha256"] == hashlib.sha256(
+        sample_findings()[0].evidence.encode("utf-8")
+    ).hexdigest()
+    relevant = observation["relevant-evidence"]
+    assert len(relevant) == 1
+    assert relevant[0]["href"] == f"#{resource['uuid']}"
+    assert relevant[0]["description"] == "Raw S3 account public access block response"
+    assert _props(relevant[0])["pagerwesi-evidence-sha256"] == expected_sha
+    assert _props(relevant[0])["pagerwesi-signature-algorithm"] == "Ed25519"
+    other = next(
+        item
+        for item in result["observations"]
+        if _props(item)["pagerwesi-control-id"] == "AWS-S3-004"
+    )
+    assert "relevant-evidence" not in other
+
+    poam = json.loads(
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=manifest,
+        )
+    )
+    _validate(poam, POAM_SCHEMA_PATH)
+    poam_document = _poam(poam)
+    assert poam_document["back-matter"]["resources"][0]["uuid"] == resource["uuid"]
+    poam_observation = next(
+        item
+        for item in poam_document["observations"]
+        if _props(item)["pagerwesi-control-id"] == "AWS-S3-001"
+    )
+    assert poam_observation["relevant-evidence"] == relevant
+
+    again = json.loads(
+        export_oscal(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=manifest,
+        )
+    )
+    assert again == document
+    without_evidence = json.loads(
+        export_oscal(sample_findings(), provider="all", generated_at=FIXED_TIME)
+    )
+    assert document["assessment-results"]["uuid"] != (
+        without_evidence["assessment-results"]["uuid"]
+    )
+    assert _result(without_evidence)["observations"][0]["props"] == (
+        _result(document)["observations"][0]["props"]
+    )
+
+
+def test_evidence_manifest_href_only_and_inline_signature(tmp_path):
+    external_hash = hashlib.sha256(b"external evidence").hexdigest()
+    manifest_path = _write_yaml(
+        tmp_path / "evidence.yml",
+        f"""version: 1
+attachments:
+  - control_id: GCP-IAM-002
+    resource: "projects/demo"
+    description: "Cloud IAM key inventory"
+    href: "https://example.test/evidence/gcp-iam.json"
+    media_type: application/json
+    sha256: "{external_hash}"
+    signature:
+      algorithm: RS256
+      value: c2ln
+      key_id: "key-1"
+      signed_at: 2026-12-24T09:00:00Z
+  - control_id: GCP-SEC-001
+    resource: "projects/demo"
+    href: "https://example.test/evidence/gcp-scc.json"
+""",
+    )
+    manifest = load_evidence_manifest(manifest_path)
+    assert len(manifest.attachments) == 2
+    first, second = manifest.attachments
+    assert first.content is None and first.size is None
+    assert first.sha256 == external_hash
+    assert first.signature is not None and first.signature.value == "c2ln"
+    assert first.signature.signed_at == "2026-12-24T09:00:00Z"
+    assert second.content is None and second.sha256 == ""
+
+    document = json.loads(
+        export_oscal(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=manifest,
+        )
+    )
+    _validate(document)
+    resources = {
+        _props(resource)["pagerwesi-evidence-control-id"]: resource
+        for resource in document["assessment-results"]["back-matter"]["resources"]
+    }
+    assert set(resources) == {"GCP-IAM-002", "GCP-SEC-001"}
+    iam = resources["GCP-IAM-002"]
+    assert "base64" not in iam
+    assert iam["rlinks"] == [
+        {
+            "href": "https://example.test/evidence/gcp-iam.json",
+            "media-type": "application/json",
+            "hashes": [{"algorithm": "SHA-256", "value": external_hash}],
+        }
+    ]
+    assert _props(iam)["pagerwesi-signature-algorithm"] == "RS256"
+    assert _props(iam)["pagerwesi-signature-value"] == "c2ln"
+    assert _props(iam)["pagerwesi-evidence-sha256"] == external_hash
+    scc = resources["GCP-SEC-001"]
+    assert "base64" not in scc
+    assert "hashes" not in scc["rlinks"][0]
+    assert "pagerwesi-signature-algorithm" not in _props(scc)
+    assert scc["description"] == "Evidence attachment for GCP-SEC-001 on projects/demo."
+
+    poam = json.loads(
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=manifest,
+        )
+    )
+    _validate(poam, POAM_SCHEMA_PATH)
+    poam_resources = _poam(poam)["back-matter"]["resources"]
+    assert {_props(resource)["pagerwesi-evidence-control-id"] for resource in poam_resources} == {
+        "GCP-IAM-002",
+        "GCP-SEC-001",
+    }
+
+
+def test_evidence_manifest_matches_occurrence_for_duplicate_findings(tmp_path):
+    evidence = tmp_path / "duplicate.json"
+    evidence.write_text('{"public": true}', encoding="utf-8")
+    manifest_path = _write_yaml(
+        tmp_path / "evidence.yml",
+        """version: 1
+attachments:
+  - control_id: AWS-S3-004
+    resource: "arn:aws:s3:::demo"
+    occurrence: 2
+    path: duplicate.json
+""",
+    )
+    duplicate = Finding(
+        "AWS-S3-004",
+        "Bucket-level public access is blocked",
+        Status.FAIL,
+        Severity.HIGH,
+        "arn:aws:s3:::demo",
+        "public access enabled",
+        "Enable all four bucket-level settings.",
+    )
+    document = json.loads(
+        export_oscal(
+            [duplicate, duplicate],
+            provider="aws",
+            generated_at=FIXED_TIME,
+            evidence_manifest=load_evidence_manifest(manifest_path),
+        )
+    )
+    _validate(document)
+    result = _result(document)
+    first, second = result["observations"]
+    assert "relevant-evidence" not in first
+    assert len(second["relevant-evidence"]) == 1
+    assert "pagerwesi-occurrence" not in _props(first)
+    assert _props(second)["pagerwesi-occurrence"] == "2"
+    assert _props(second)["pagerwesi-evidence-text-sha256"] == hashlib.sha256(
+        b"public access enabled"
+    ).hexdigest()
+    assert len(result["findings"]) == 2
+    resource_uuid = document["assessment-results"]["back-matter"]["resources"][0][
+        "uuid"
+    ]
+    assert _collect_uuids(document).count(resource_uuid) == 1
+
+
+def test_evidence_manifest_sanitizes_token_filename(tmp_path):
+    evidence = tmp_path / "01 report (final).json"
+    evidence.write_text("{}", encoding="utf-8")
+    manifest_path = _write_yaml(
+        tmp_path / "evidence.yml",
+        """version: 1
+attachments:
+  - control_id: AWS-S3-001
+    resource: "aws:account:123456789012"
+    path: "01 report (final).json"
+""",
+    )
+    document = json.loads(
+        export_oscal(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=load_evidence_manifest(manifest_path),
+        )
+    )
+    _validate(document)
+    resource = document["assessment-results"]["back-matter"]["resources"][0]
+    assert resource["base64"]["filename"] == "evidence-01-report-final-.json"[:100]
+    assert re.match(r"^[A-Za-z_][A-Za-z0-9._-]*$", resource["base64"]["filename"])
+    assert resource["title"] == "AWS-S3-001 evidence: 01 report (final).json"
+
+
+@pytest.mark.parametrize(
+    ("content", "match"),
+    [
+        ("version: 2\nattachments: []\n", "must declare version: 1"),
+        ("version: 1\nattachments: []\n", "non-empty list"),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n",
+            "at least one of 'path' or 'href'",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    path: missing.json\n",
+            "cannot read evidence file",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    href: 'https://example.test/a b'\n",
+            "must be an ASCII URI",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    href: https://example.test/a\n    sha256: nothex\n",
+            "64 hexadecimal",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    href: https://example.test/a\n    extra: nope\n",
+            "unsupported key",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    path: empty.json\n",
+            "is empty",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    path: data.json\n    sha256: \""
+            + "0" * 64
+            + "\"\n",
+            "does not match",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    path: data.json\n    occurrence: 0\n",
+            "positive integer",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    path: data.json\n    signature:\n"
+            "      algorithm: Ed25519\n      value: bad value\n",
+            "single-line base64",
+        ),
+        (
+            "version: 1\nattachments:\n  - control_id: AWS-S3-001\n"
+            "    resource: r\n    path: data.json\n    signature:\n"
+            "      algorithm: Ed25519\n",
+            "exactly one of 'value' or 'path'",
+        ),
+    ],
+)
+def test_evidence_manifest_load_errors(tmp_path, content, match):
+    (tmp_path / "data.json").write_bytes(b"data")
+    (tmp_path / "empty.json").write_bytes(b"")
+    manifest_path = _write_yaml(tmp_path / "evidence.yml", content)
+    with pytest.raises(OSCALInputError, match=match):
+        load_evidence_manifest(manifest_path)
+
+
+def test_evidence_manifest_unmatched_attachment_errors(tmp_path):
+    (tmp_path / "evidence.json").write_text("{}", encoding="utf-8")
+    missing = _write_yaml(
+        tmp_path / "missing.yml",
+        """version: 1
+attachments:
+  - control_id: AWS-S3-999
+    resource: "arn:aws:s3:::missing"
+    path: evidence.json
+""",
+    )
+    with pytest.raises(OSCALInputError, match="does not match any evaluated finding"):
+        export_oscal(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=load_evidence_manifest(missing),
+        )
+    skipped = _write_yaml(
+        tmp_path / "skipped.yml",
+        """version: 1
+attachments:
+  - control_id: LINUX-SSH-001
+    resource: "host:web1"
+    path: evidence.json
+""",
+    )
+    with pytest.raises(OSCALInputError, match="does not match any evaluated finding"):
+        export_oscal(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=load_evidence_manifest(skipped),
+        )
+    with pytest.raises(OSCALInputError, match="does not match any evaluated finding"):
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            evidence_manifest=load_evidence_manifest(missing),
+        )
+
+
+def test_poam_lifecycle_status_milestones_history_and_closure(tmp_path):
+    lifecycle_path = _write_lifecycle_fixture(tmp_path, LIFECYCLE_YAML)
+    lifecycle = load_poam_lifecycle(lifecycle_path)
+    assert sorted(lifecycle) == [
+        ("AWS-S3-001", "aws:account:123456789012", 1),
+        ("AWS-S3-004", "arn:aws:s3:::demo", 1),
+        ("GCP-IAM-002", "projects/demo", 1),
+    ]
+    s3 = lifecycle[("AWS-S3-001", "aws:account:123456789012", 1)]
+    assert s3.status == "remediating"
+    assert s3.deadline == "2027-02-15T00:00:00Z"
+    assert s3.owner == "Platform team"
+    assert [milestone.status for milestone in s3.milestones] == [
+        "in-progress",
+        "completed",
+    ]
+    assert s3.milestones[0].due_date == "2027-01-15T00:00:00Z"
+    assert s3.milestones[1].completed_at == "2027-02-01T09:00:00Z"
+    assert len(s3.history) == 1
+    assert s3.history[0].status == "investigating"
+    assert s3.history[0].actor == "security@example.test"
+    closed = lifecycle[("AWS-S3-004", "arn:aws:s3:::demo", 1)]
+    assert closed.closure is not None
+    assert closed.closure.closed_at == "2027-01-20T10:00:00Z"
+    assert closed.closure.verified_by == "Security team"
+
+    document = json.loads(
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            lifecycle=lifecycle,
+        )
+    )
+    _validate(document, POAM_SCHEMA_PATH)
+    poam = _poam(document)
+    metadata = _props(poam["metadata"])
+    assert metadata["pagerwesi-poam-items"] == "4"
+    assert metadata["pagerwesi-poam-closed"] == "1"
+    assert metadata["pagerwesi-poam-milestones"] == "3"
+
+    items = {
+        _props(item)["pagerwesi-control-id"]: item for item in poam["poam-items"]
+    }
+    assert sorted(items) == ["AWS-S3-001", "AWS-S3-004", "GCP-IAM-002", "GCP-SEC-001"]
+    assert _props(items["AWS-S3-001"])["pagerwesi-lifecycle-status"] == "remediating"
+    assert _props(items["AWS-S3-001"])["pagerwesi-owner"] == "Platform team"
+    assert _props(items["AWS-S3-001"])["pagerwesi-deadline"] == (
+        "2027-02-15T00:00:00Z"
+    )
+    assert "FAIL finding" in items["AWS-S3-001"]["description"]
+    assert "Evidence: " in items["AWS-S3-001"]["description"]
+    assert _props(items["AWS-S3-004"])["pagerwesi-status"] == "pass"
+    assert _props(items["AWS-S3-004"])["pagerwesi-lifecycle-status"] == "closed"
+    assert items["AWS-S3-004"]["description"].startswith("Closed finding for ")
+    assert _props(items["GCP-IAM-002"])["pagerwesi-lifecycle-status"] == (
+        "deviation-requested"
+    )
+    assert _props(items["GCP-IAM-002"])["pagerwesi-owner"] == "Cloud team"
+    assert "pagerwesi-lifecycle-status" not in _props(items["GCP-SEC-001"])
+
+    risks = {
+        _props(risk)["pagerwesi-control-id"]: risk for risk in poam["risks"]
+    }
+    assert risks["AWS-S3-001"]["status"] == "remediating"
+    assert risks["AWS-S3-001"]["deadline"] == "2027-02-15T00:00:00Z"
+    assert _props(risks["AWS-S3-001"])["pagerwesi-owner"] == "Platform team"
+    remediation = risks["AWS-S3-001"]["remediations"][0]
+    assert remediation["lifecycle"] == "planned"
+    assert remediation["description"] == (
+        "Enable all four account-level S3 Public Access Block settings."
+    )
+    tasks = remediation["tasks"]
+    assert [task["title"] for task in tasks] == [
+        "Enable account-level S3 public access block",
+        "Verify with retest",
+    ]
+    assert all(task["type"] == "milestone" for task in tasks)
+    assert tasks[0]["timing"] == {"on-date": {"date": "2027-01-15T00:00:00Z"}}
+    assert tasks[0]["description"] == "Apply all four settings."
+    assert _props(tasks[0])["pagerwesi-milestone-status"] == "in-progress"
+    assert _props(tasks[1])["pagerwesi-milestone-status"] == "completed"
+    assert _props(tasks[1])["pagerwesi-milestone-completed-at"] == (
+        "2027-02-01T09:00:00Z"
+    )
+    log_entries = risks["AWS-S3-001"]["risk-log"]["entries"]
+    assert len(log_entries) == 1
+    assert log_entries[0]["title"] == "POA&M status: investigating"
+    assert log_entries[0]["status-change"] == "investigating"
+    assert log_entries[0]["start"] == log_entries[0]["end"] == (
+        "2027-01-05T08:00:00Z"
+    )
+    assert _props(log_entries[0])["pagerwesi-actor"] == "security@example.test"
+
+    assert risks["AWS-S3-004"]["status"] == "closed"
+    assert risks["AWS-S3-004"]["deadline"] == "2027-01-31T00:00:00Z"
+    assert _props(risks["AWS-S3-004"])["pagerwesi-status"] == "pass"
+    assert risks["AWS-S3-004"]["remediations"][0]["lifecycle"] == "completed"
+    assert len(risks["AWS-S3-004"]["remediations"][0]["tasks"]) == 1
+    closed_log = risks["AWS-S3-004"]["risk-log"]["entries"]
+    assert [entry["status-change"] for entry in closed_log] == [
+        "investigating",
+        "closed",
+    ]
+    closure_entry = closed_log[1]
+    assert closure_entry["title"] == "Closure recorded"
+    assert closure_entry["description"] == (
+        "Retest passed; bucket block public access enabled"
+    )
+    assert closure_entry["start"] == closure_entry["end"] == "2027-01-20T10:00:00Z"
+    assert _props(closure_entry)["pagerwesi-closure-evidence"] == (
+        "https://example.test/retests/43"
+    )
+    assert _props(closure_entry)["pagerwesi-closure-verified-by"] == "Security team"
+
+    assert risks["GCP-IAM-002"]["status"] == "deviation-requested"
+    assert risks["GCP-IAM-002"]["remediations"][0]["lifecycle"] == "planned"
+    assert "tasks" not in risks["GCP-IAM-002"]["remediations"][0]
+    assert "risk-log" not in risks["GCP-IAM-002"]
+    assert risks["GCP-SEC-001"]["status"] == "open"
+    assert risks["GCP-SEC-001"]["remediations"][0]["lifecycle"] == "recommendation"
+
+    uuids = _collect_uuids(document)
+    assert len(uuids) == len(set(uuids))
+    assert all(UUID_PATTERN.match(value) for value in uuids)
+
+    results = json.loads(
+        export_oscal(sample_findings(), provider="all", generated_at=FIXED_TIME)
+    )
+    result_observations = {
+        observation["uuid"]: observation
+        for observation in _result(results)["observations"]
+    }
+    for observation in poam["observations"]:
+        assert observation == result_observations[observation["uuid"]]
+    result_findings = {
+        finding["uuid"]: finding for finding in _result(results)["findings"]
+    }
+    for finding in poam["findings"]:
+        expected = result_findings[finding["uuid"]]
+        if _props(finding)["pagerwesi-control-id"] == "AWS-S3-004":
+            assert set(finding) - set(expected) == {"related-risks"}
+            assert {
+                key: value for key, value in finding.items() if key != "related-risks"
+            } == expected
+        else:
+            assert finding == expected
+    assert not any(
+        _props(risk)["pagerwesi-control-id"] == "AWS-S3-004"
+        for risk in _result(results)["risks"]
+    )
+
+
+def test_poam_lifecycle_closed_satisfied_finding_only(tmp_path):
+    pass_only = [sample_findings()[1]]
+    with pytest.raises(NoPOAMItemsError, match="no non-satisfied findings"):
+        export_oscal_poam(pass_only, provider="aws", generated_at=FIXED_TIME)
+
+    lifecycle_path = _write_lifecycle_fixture(
+        tmp_path,
+        """version: 1
+items:
+  - control_id: AWS-S3-004
+    resource: "arn:aws:s3:::demo"
+    status: closed
+    closure:
+      closed_at: 2027-01-20T10:00:00Z
+      reason: "Retest passed"
+""",
+    )
+    document = json.loads(
+        export_oscal_poam(
+            pass_only,
+            provider="aws",
+            generated_at=FIXED_TIME,
+            lifecycle=load_poam_lifecycle(lifecycle_path),
+        )
+    )
+    _validate(document, POAM_SCHEMA_PATH)
+    poam = _poam(document)
+    assert len(poam["poam-items"]) == 1
+    assert _props(poam["metadata"])["pagerwesi-poam-items"] == "1"
+    assert _props(poam["metadata"])["pagerwesi-poam-closed"] == "1"
+    finding = poam["findings"][0]
+    assert finding["target"]["status"]["state"] == "satisfied"
+    risk = poam["risks"][0]
+    assert risk["status"] == "closed"
+    assert risk["description"].startswith("Closed finding for ")
+    assert risk["remediations"][0]["lifecycle"] == "completed"
+    assert risk["remediations"][0]["description"] == (
+        "Enable all four bucket-level S3 Public Access Block settings."
+    )
+    closure_entry = risk["risk-log"]["entries"][-1]
+    assert closure_entry["status-change"] == "closed"
+    assert closure_entry["description"] == "Retest passed"
+    item = poam["poam-items"][0]
+    assert _props(item)["pagerwesi-status"] == "pass"
+    assert _props(item)["pagerwesi-lifecycle-status"] == "closed"
+
+
+def test_poam_lifecycle_milestone_and_closure_descriptions_without_remediation(
+    tmp_path,
+):
+    findings = [
+        Finding(
+            "CUSTOM-001",
+            "Manual review required",
+            Status.FAIL,
+            Severity.MEDIUM,
+            "host:web1",
+            "",
+            "",
+            benchmark="Custom baseline",
+        ),
+        Finding(
+            "CUSTOM-002",
+            "Check could not run",
+            Status.MANUAL,
+            Severity.LOW,
+            "host:web2",
+            "",
+            "",
+            benchmark="Custom baseline",
+        ),
+    ]
+    lifecycle_path = _write_lifecycle_fixture(
+        tmp_path,
+        """version: 1
+items:
+  - control_id: CUSTOM-001
+    resource: "host:web1"
+    status: remediating
+    milestones:
+      - title: Schedule review
+        due_date: 2027-01-15T00:00:00Z
+  - control_id: CUSTOM-002
+    resource: "host:web2"
+    status: closed
+    closure:
+      closed_at: 2027-02-01T00:00:00Z
+      reason: "Manually verified and closed"
+""",
+    )
+    document = json.loads(
+        export_oscal_poam(
+            findings,
+            provider="custom",
+            generated_at=FIXED_TIME,
+            lifecycle=load_poam_lifecycle(lifecycle_path),
+        )
+    )
+    _validate(document, POAM_SCHEMA_PATH)
+    risks = {_props(risk)["pagerwesi-control-id"]: risk for risk in _poam(document)["risks"]}
+    first = risks["CUSTOM-001"]["remediations"][0]
+    assert first["lifecycle"] == "planned"
+    assert first["description"] == (
+        "Track remediation milestones for CUSTOM-001 on host:web1."
+    )
+    assert first["tasks"][0]["title"] == "Schedule review"
+    assert "description" not in first["tasks"][0]
+    second = risks["CUSTOM-002"]["remediations"][0]
+    assert second["lifecycle"] == "completed"
+    assert second["description"] == "Manually verified and closed"
+
+
+@pytest.mark.parametrize(
+    ("content", "match"),
+    [
+        ("version: 2\nitems: []\n", "must declare version: 1"),
+        ("version: 1\nitems: []\n", "non-empty list"),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    status: bogus\n",
+            "must be one of",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    status: closed\n",
+            "requires a 'closure' block",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    status: remediating\n    closure:\n"
+            "      closed_at: 2027-01-20T10:00:00Z\n      reason: done\n",
+            "requires status 'closed'",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    closure:\n      closed_at: 2027-01-20T10:00:00Z\n",
+            "'reason' is required",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    deadline: 2027-01-20T10:00:00\n",
+            "must include a UTC offset",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    extra: nope\n",
+            "unsupported key",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    milestones:\n      - title: Step\n        status: done\n",
+            "must be one of",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    milestones:\n      - title: Step\n        status: open\n"
+            "        completed_at: 2027-01-01T00:00:00Z\n",
+            "requires status 'completed'",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "    history:\n      - status: investigating\n",
+            "'at' is required",
+        ),
+        (
+            "version: 1\nitems:\n  - control_id: AWS-S3-001\n    resource: r\n"
+            "  - control_id: AWS-S3-001\n    resource: r\n",
+            "duplicate lifecycle entry",
+        ),
+        (
+            "version: 1\nitems:\n  - resource: r\n",
+            "'control_id' is required",
+        ),
+    ],
+)
+def test_poam_lifecycle_load_errors(tmp_path, content, match):
+    lifecycle_path = _write_lifecycle_fixture(tmp_path, content)
+    with pytest.raises(OSCALInputError, match=match):
+        load_poam_lifecycle(lifecycle_path)
+
+
+def test_poam_lifecycle_export_errors(tmp_path):
+    def _lifecycle(text: str) -> dict:
+        path = _write_lifecycle_fixture(tmp_path, text)
+        return load_poam_lifecycle(path)
+
+    unmatched = _lifecycle(
+        """version: 1
+items:
+  - control_id: AWS-S3-999
+    resource: "arn:aws:s3:::missing"
+"""
+    )
+    with pytest.raises(OSCALInputError, match="does not match any evaluated finding"):
+        export_oscal_poam(
+            sample_findings(), provider="all", generated_at=FIXED_TIME, lifecycle=unmatched
+        )
+
+    skipped = _lifecycle(
+        """version: 1
+items:
+  - control_id: LINUX-SSH-001
+    resource: "host:web1"
+"""
+    )
+    with pytest.raises(OSCALInputError, match="does not match any evaluated finding"):
+        export_oscal_poam(
+            sample_findings(), provider="all", generated_at=FIXED_TIME, lifecycle=skipped
+        )
+
+    pass_non_closed = _lifecycle(
+        """version: 1
+items:
+  - control_id: AWS-S3-004
+    resource: "arn:aws:s3:::demo"
+    status: remediating
+"""
+    )
+    with pytest.raises(OSCALInputError, match="but the finding passed"):
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            lifecycle=pass_non_closed,
+        )
+
+    closed_without_closure = {
+        ("AWS-S3-001", "aws:account:123456789012", 1): PoamLifecycleItem(
+            control_id="AWS-S3-001",
+            resource="aws:account:123456789012",
+            occurrence=1,
+            status="closed",
+        )
+    }
+    with pytest.raises(OSCALInputError, match="has no closure details"):
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=FIXED_TIME,
+            lifecycle=closed_without_closure,
+        )
+
+
+def test_poam_lifecycle_deterministic_and_fingerprint(tmp_path):
+    lifecycle_path = _write_lifecycle_fixture(tmp_path, LIFECYCLE_YAML)
+    lifecycle = load_poam_lifecycle(lifecycle_path)
+    first = export_oscal_poam(
+        sample_findings(), provider="all", generated_at=FIXED_TIME, lifecycle=lifecycle
+    )
+    second = export_oscal_poam(
+        sample_findings(), provider="all", generated_at=FIXED_TIME, lifecycle=lifecycle
+    )
+    assert first == second
+
+    changed = dict(lifecycle)
+    key = ("GCP-IAM-002", "projects/demo", 1)
+    changed[key] = PoamLifecycleItem(
+        control_id="GCP-IAM-002",
+        resource="projects/demo",
+        occurrence=1,
+        status="investigating",
+        owner="Cloud team",
+    )
+    third = json.loads(
+        export_oscal_poam(
+            sample_findings(), provider="all", generated_at=FIXED_TIME, lifecycle=changed
+        )
+    )
+    first_doc = json.loads(first)
+    assert _poam(first_doc)["uuid"] != _poam(third)["uuid"]
+    assert [item["uuid"] for item in _poam(first_doc)["poam-items"]] == [
+        item["uuid"] for item in _poam(third)["poam-items"]
+    ]
+    assert [finding["uuid"] for finding in _poam(first_doc)["findings"]] == [
+        finding["uuid"] for finding in _poam(third)["findings"]
+    ]
+
+    later = json.loads(
+        export_oscal_poam(
+            sample_findings(),
+            provider="all",
+            generated_at=datetime(2026, 12, 25, 10, 30, tzinfo=timezone.utc),
+            lifecycle=lifecycle,
+        )
+    )
+    assert _poam(first_doc)["uuid"] != _poam(later)["uuid"]
+    assert [item["uuid"] for item in _poam(first_doc)["poam-items"]] == [
+        item["uuid"] for item in _poam(later)["poam-items"]
+    ]
+
+
+def test_oscal_evidence_and_lifecycle_cli(tmp_path, capsys):
+    report = tmp_path / "findings.json"
+    report.write_text(
+        json.dumps([finding.to_dict() for finding in sample_findings()]),
+        encoding="utf-8",
+    )
+    manifest_path, _, _ = _write_evidence_fixture(tmp_path)
+    lifecycle_path = _write_lifecycle_fixture(tmp_path, LIFECYCLE_YAML)
+    results_path = tmp_path / "out" / "results.json"
+    plan_path = tmp_path / "out" / "plan.json"
+    poam_path = tmp_path / "out" / "poam.json"
+
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(results_path),
+                "--export-oscal-plan",
+                str(plan_path),
+                "--export-oscal-poam",
+                str(poam_path),
+                "--oscal-evidence-manifest",
+                str(manifest_path),
+                "--oscal-poam-lifecycle",
+                str(lifecycle_path),
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    poam = json.loads(poam_path.read_text(encoding="utf-8"))
+    _validate(results)
+    _validate(plan, PLAN_SCHEMA_PATH)
+    _validate(poam, POAM_SCHEMA_PATH)
+    assert results["assessment-results"]["import-ap"]["href"] == "plan.json"
+    assert results["assessment-results"]["back-matter"]["resources"]
+    assert _props(_result(results)["observations"][0])[
+        "pagerwesi-evidence-text-sha256"
+    ]
+    assert _props(_plan(plan)["metadata"])["pagerwesi-plan-scope"] == "registry"
+    assert _props(_poam(poam)["metadata"])["pagerwesi-poam-closed"] == "1"
+
+
+def test_oscal_sidecar_cli_validation_errors(tmp_path, capsys):
+    report = tmp_path / "findings.json"
+    report.write_text(
+        json.dumps([finding.to_dict() for finding in sample_findings()]),
+        encoding="utf-8",
+    )
+    manifest_path, _, _ = _write_evidence_fixture(tmp_path)
+    lifecycle_path = _write_lifecycle_fixture(tmp_path, LIFECYCLE_YAML)
+
+    assert main(
+        [
+            "report",
+            "--input",
+            str(report),
+            "--export-oscal",
+            str(tmp_path / "results.json"),
+            "--oscal-plan-scope",
+            "registry",
+            "--oscal-poam-lifecycle",
+            str(lifecycle_path),
+        ]
+    ) == 2
+    assert "--oscal-poam-lifecycle requires --export-oscal-poam" in (
+        capsys.readouterr().err
+    )
+
+    assert main(
+        [
+            "report",
+            "--input",
+            str(report),
+            "--export-oscal-plan",
+            str(tmp_path / "plan.json"),
+            "--oscal-evidence-manifest",
+            str(manifest_path),
+        ]
+    ) == 2
+    assert "--oscal-evidence-manifest requires --export-oscal or --export-oscal-poam" in (
+        capsys.readouterr().err
+    )
+
+    invalid_manifest = tmp_path / "bad-manifest.yml"
+    invalid_manifest.write_text("version: 1\nattachments: []\n", encoding="utf-8")
+    results_path = tmp_path / "results-invalid.json"
+    assert main(
+        [
+            "report",
+            "--input",
+            str(report),
+            "--export-oscal",
+            str(results_path),
+            "--oscal-evidence-manifest",
+            str(invalid_manifest),
+        ]
+    ) == 2
+    assert "non-empty list" in capsys.readouterr().err
+    assert not results_path.exists()
+
+    invalid_lifecycle = tmp_path / "bad-lifecycle.yml"
+    invalid_lifecycle.write_text("version: 1\nitems: []\n", encoding="utf-8")
+    poam_path = tmp_path / "poam-invalid.json"
+    assert main(
+        [
+            "report",
+            "--input",
+            str(report),
+            "--export-oscal-poam",
+            str(poam_path),
+            "--oscal-poam-lifecycle",
+            str(invalid_lifecycle),
+        ]
+    ) == 2
+    assert "non-empty list" in capsys.readouterr().err
+    assert not poam_path.exists()
+
+
+def test_export_oscal_cli_plan_scope_and_control_filter(tmp_path):
+    module = MagicMock()
+    module.CONTROL_IDS = {"AWS-S3-001", "AWS-S3-002"}
+    module.run_audit.return_value = [
+        Finding(
+            "AWS-S3-001",
+            "Account-level S3 public access is blocked",
+            Status.FAIL,
+            Severity.HIGH,
+            "aws:account:123456789012",
+            '{"BlockPublicAcls": false}',
+            "Enable all four settings.",
+        )
+    ]
+    plan_path = tmp_path / "plan.json"
+    with patch("cloud.main.load_provider", return_value=module):
+        assert (
+            main(
+                [
+                    "aws",
+                    "--format",
+                    "json",
+                    "--export-oscal-plan",
+                    str(plan_path),
+                    "--oscal-plan-scope",
+                    "findings",
+                ]
+            )
+            == 1
+        )
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    _validate(plan, PLAN_SCHEMA_PATH)
+    assert _props(_plan(plan)["metadata"])["pagerwesi-plan-scope"] == "findings"
+    assert _props(_plan(plan)["metadata"])["pagerwesi-planned-controls"] == "1"
+
+    filtered_path = tmp_path / "filtered-plan.json"
+    with patch("cloud.main.load_provider", return_value=module):
+        assert (
+            main(
+                [
+                    "aws",
+                    "--format",
+                    "json",
+                    "--control",
+                    "AWS-S3-001",
+                    "--export-oscal-plan",
+                    str(filtered_path),
+                ]
+            )
+            == 1
+        )
+    filtered = json.loads(filtered_path.read_text(encoding="utf-8"))
+    _validate(filtered, PLAN_SCHEMA_PATH)
+    assert _props(_plan(filtered)["metadata"])["pagerwesi-plan-scope"] == "explicit"
+    assert _props(_plan(filtered)["metadata"])["pagerwesi-planned-controls"] == "1"
+    assert [
+        item["control-id"]
+        for item in _plan(filtered)["reviewed-controls"]["control-selections"][0][
+            "include-controls"
+        ]
+    ] == ["AWS-S3-001"]
+
+
+def test_import_links_auto_link_relative_and_percent_encoded(tmp_path, capsys):
+    report = tmp_path / "findings.json"
+    report.write_text(
+        json.dumps([finding.to_dict() for finding in sample_findings()]),
+        encoding="utf-8",
+    )
+    results_path = tmp_path / "out" / "results.json"
+    plan_path = tmp_path / "plans" / "aws plan.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(results_path),
+                "--export-oscal-plan",
+                str(plan_path),
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    _validate(results)
+    assert results["assessment-results"]["import-ap"]["href"] == (
+        "../plans/aws%20plan.json"
+    )
+
+    same_dir_results = tmp_path / "same" / "results.json"
+    same_dir_plan = tmp_path / "same" / "plan.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(same_dir_results),
+                "--export-oscal-plan",
+                str(same_dir_plan),
+            ]
+        )
+        == 2
+    )
+    same_dir = json.loads(same_dir_results.read_text(encoding="utf-8"))
+    assert same_dir["assessment-results"]["import-ap"]["href"] == "plan.json"
+
+    override_results = tmp_path / "override" / "results.json"
+    override_plan = tmp_path / "override" / "plan.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(override_results),
+                "--export-oscal-plan",
+                str(override_plan),
+                "--oscal-plan-href",
+                "https://example.test/assessment-plan.json",
+            ]
+        )
+        == 2
+    )
+    override = json.loads(override_results.read_text(encoding="utf-8"))
+    assert override["assessment-results"]["import-ap"]["href"] == (
+        "https://example.test/assessment-plan.json"
+    )
+
+    results_only = tmp_path / "only" / "results.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(results_only),
+            ]
+        )
+        == 2
+    )
+    only = json.loads(results_only.read_text(encoding="utf-8"))
+    assert only["assessment-results"]["import-ap"]["href"] == (
+        DEFAULT_PLAN_HREF.format(provider="all")
+    )
+
+
+def test_import_links_reject_invalid_hrefs(tmp_path, capsys):
+    with pytest.raises(OSCALInputError, match="must be an ASCII URI"):
+        assessment_results(
+            sample_findings(),
+            provider="all",
+            plan_href="https://example.test/plan json",
+            generated_at=FIXED_TIME,
+        )
+    with pytest.raises(OSCALInputError, match="must be an ASCII URI"):
+        assessment_plan(
+            sample_findings(),
+            provider="all",
+            ssp_href="bad\nhref",
+            generated_at=FIXED_TIME,
+        )
+    with pytest.raises(OSCALInputError, match="must be an ASCII URI"):
+        plan_of_action_and_milestones(
+            sample_findings(),
+            provider="all",
+            ssp_href="bad\\href",
+            generated_at=FIXED_TIME,
+        )
+    fallback = assessment_results(
+        sample_findings(), provider="all", plan_href="   ", generated_at=FIXED_TIME
+    )
+    assert fallback["import-ap"]["href"] == DEFAULT_PLAN_HREF.format(provider="all")
+
+    report = tmp_path / "findings.json"
+    report.write_text(
+        json.dumps([finding.to_dict() for finding in sample_findings()]),
+        encoding="utf-8",
+    )
+    bad_results = tmp_path / "bad-results.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(bad_results),
+                "--oscal-plan-href",
+                "https://example.test/plan json",
+            ]
+        )
+        == 2
+    )
+    assert "must be an ASCII URI" in capsys.readouterr().err
+    assert not bad_results.exists()
+
+    bad_plan = tmp_path / "bad-plan.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal-plan",
+                str(bad_plan),
+                "--oscal-ssp-href",
+                "https://example.test/ssp json",
+            ]
+        )
+        == 2
+    )
+    assert "must be an ASCII URI" in capsys.readouterr().err
+    assert not bad_plan.exists()
+
+
+def test_export_paths_must_be_distinct(tmp_path, capsys):
+    report = tmp_path / "findings.json"
+    report.write_text(
+        json.dumps([finding.to_dict() for finding in sample_findings()]),
+        encoding="utf-8",
+    )
+    shared = tmp_path / "shared.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(shared),
+                "--export-oscal-plan",
+                str(shared),
+            ]
+        )
+        == 2
+    )
+    assert "distinct files" in capsys.readouterr().err
+    assert not shared.exists()
+
+
+def test_oscal_rejects_unknown_plan_scope():
+    with pytest.raises(ValueError, match="Unsupported assessment-plan scope"):
+        assessment_plan(sample_findings(), provider="all", scope="everything")
+
+
+def test_oscal_invalid_lifecycle_leaves_no_partial_outputs(tmp_path, capsys):
+    report = tmp_path / "findings.json"
+    report.write_text(
+        json.dumps([finding.to_dict() for finding in sample_findings()]),
+        encoding="utf-8",
+    )
+    lifecycle_path = _write_lifecycle_fixture(
+        tmp_path,
+        """version: 1
+items:
+  - control_id: AWS-S3-004
+    resource: "arn:aws:s3:::demo"
+    status: remediating
+""",
+    )
+    out = tmp_path / "out"
+    results_path = out / "results.json"
+    plan_path = out / "plan.json"
+    poam_path = out / "poam.json"
+    assert (
+        main(
+            [
+                "report",
+                "--input",
+                str(report),
+                "--export-oscal",
+                str(results_path),
+                "--export-oscal-plan",
+                str(plan_path),
+                "--export-oscal-poam",
+                str(poam_path),
+                "--oscal-poam-lifecycle",
+                str(lifecycle_path),
+            ]
+        )
+        == 2
+    )
+    assert "but the finding passed" in capsys.readouterr().err
+    assert not results_path.exists()
+    assert not plan_path.exists()
+    assert not poam_path.exists()

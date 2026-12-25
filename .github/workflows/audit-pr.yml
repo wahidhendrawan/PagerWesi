@@ -22,6 +22,7 @@ jobs:
           format: json
           export-oscal: oscal.json
           export-oscal-plan: oscal-plan.json
+          oscal-plan-scope: registry
       - name: Check the action wrote its report
         env:
           REPORT: ${{ steps.pagerwesi.outputs.report }}
@@ -39,4 +40,8 @@ jobs:
           plan = json.load(open(os.environ["OSCAL_PLAN"]))
           assert "assessment-results" in results
           assert "assessment-plan" in plan
+          props = {item["name"]: item["value"] for item in plan["assessment-plan"]["metadata"]["props"]}
+          assert props["pagerwesi-plan-scope"] == "registry"
+          assert int(props["pagerwesi-planned-controls"]) >= 1
+          assert results["assessment-results"]["import-ap"]["href"] == "oscal-plan.json"
           PY

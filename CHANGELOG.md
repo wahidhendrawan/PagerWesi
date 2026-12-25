@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Added OSCAL evidence attachments (`--oscal-evidence-manifest`): YAML/JSON manifests attach
+  files to finding observations, emitting `back-matter` resources with base64 content, SHA-256
+  hashes, optional external `rlinks` hashes, and detached signature metadata. Observations link
+  evidence through `relevant-evidence`, and every observation also records the SHA-256 of its
+  inline evidence text. Attachments must match non-skipped findings; files and manifest are
+  bounded in size and PagerWesi records but does not verify signatures.
+- Added POA&M lifecycle support (`--oscal-poam-lifecycle`): lifecycle files set risk status,
+  owner, deadline, milestone tasks (with due dates and completion state), status history, and
+  closure records (`closed` risk, `completed` remediation, closure `risk-log` entry). Satisfied
+  findings with a closed lifecycle record are included so retest closures are tracked. Closed
+  status requires closure details, and help text, docs, and action inputs are updated.
+- Assessment plans now default to the full PagerWesi control registry for the assessed provider
+  (plus any controls present in the findings), with `pagerwesi-observed` task properties and
+  `pagerwesi-plan-scope` metadata. `--oscal-plan-scope findings` restores the findings-only
+  scope; `--control` narrows the plan to an explicit selection. This changes the default
+  `assessment-plan` scope from the previous findings-only behaviour.
+- Fixed OSCAL import references: when assessment-results and assessment-plan are written in the
+  same run, `import-ap.href` is auto-linked to the plan's relative, percent-encoded POSIX path
+  unless `--oscal-plan-href` overrides it. Explicit plan/SSP hrefs are validated as ASCII URI
+  references, OSCAL export paths must be distinct, and rendered documents are all built before
+  any file is written so invalid inputs fail with exit code 2 without partial output.
+- Extended the composite GitHub Action with `oscal-plan-scope`, `oscal-evidence-manifest`, and
+  `oscal-poam-lifecycle` inputs, and updated the PR audit workflow to verify registry-scoped
+  plans and auto-linked `import-ap` references.
 - Added OSCAL 1.1.3 `assessment-plan` (`--export-oscal-plan`, `--oscal-ssp-href`) and
   `plan-of-action-and-milestones` / POA&M (`--export-oscal-poam`) exports. The plan lists the
   in-scope controls (including skipped ones) with one task per control; the POA&M contains one

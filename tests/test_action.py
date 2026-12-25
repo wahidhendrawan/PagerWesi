@@ -31,6 +31,9 @@ def _run_audit_step(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedPro
         "EXPORT_OSCAL": "",
         "EXPORT_OSCAL_PLAN": "",
         "EXPORT_OSCAL_POAM": "",
+        "OSCAL_PLAN_SCOPE": "registry",
+        "OSCAL_EVIDENCE_MANIFEST": "",
+        "OSCAL_POAM_LIFECYCLE": "",
         "OSCAL_PLAN_HREF": "",
         "OSCAL_SSP_HREF": "",
         "LOG_LEVEL": "info",
@@ -63,7 +66,8 @@ def test_action_passes_hostile_input_as_one_argument(tmp_path):
     assert not (tmp_path / "pwned").exists() and not (tmp_path / "pwned2").exists()
     argv = (tmp_path / "argv").read_text(encoding="utf-8").splitlines()
     assert argv == ["secrets", "--format", "json", "--output", "pagerwesi-report.json",
-                    "--log-level", "info", "--path", hostile]
+                    "--log-level", "info", "--path", hostile, "--oscal-plan-scope",
+                    "registry"]
     assert output.read_text(encoding="utf-8") == "report=pagerwesi-report.json\n"
 
 
@@ -106,12 +110,51 @@ def test_action_passes_optional_oscal_exports_to_cli(tmp_path):
         "https://example.test/assessment-plan.json",
         "--oscal-ssp-href",
         "https://example.test/ssp.json",
+        "--oscal-plan-scope",
+        "registry",
     ]
     assert output.read_text(encoding="utf-8").splitlines() == [
         "report=pagerwesi-report.json",
         "oscal=reports/oscal-results.json",
         "oscal_plan=reports/oscal-plan.json",
         "oscal_poam=reports/oscal-poam.json",
+    ]
+
+
+def test_action_passes_oscal_sidecars_and_plan_scope_to_cli(tmp_path):
+    result, output = _run_audit_step(
+        tmp_path,
+        FORMAT="json",
+        EXPORT_OSCAL="oscal.json",
+        EXPORT_OSCAL_PLAN="oscal-plan.json",
+        EXPORT_OSCAL_POAM="oscal-poam.json",
+        OSCAL_PLAN_SCOPE="findings",
+        OSCAL_EVIDENCE_MANIFEST="evidence/manifest.yml",
+        OSCAL_POAM_LIFECYCLE="evidence/lifecycle.yml",
+    )
+
+    assert result.returncode == 0, result.stderr
+    argv = (tmp_path / "argv").read_text(encoding="utf-8").splitlines()
+    assert argv == [
+        "secrets",
+        "--format",
+        "json",
+        "--output",
+        "pagerwesi-report.json",
+        "--log-level",
+        "info",
+        "--export-oscal",
+        "oscal.json",
+        "--export-oscal-plan",
+        "oscal-plan.json",
+        "--export-oscal-poam",
+        "oscal-poam.json",
+        "--oscal-plan-scope",
+        "findings",
+        "--oscal-evidence-manifest",
+        "evidence/manifest.yml",
+        "--oscal-poam-lifecycle",
+        "evidence/lifecycle.yml",
     ]
 
 
@@ -123,7 +166,9 @@ def test_action_passes_hostile_oscal_path_as_one_argument(tmp_path):
     assert not (tmp_path / "pwned").exists()
     assert not (tmp_path / "pwned2").exists()
     argv = (tmp_path / "argv").read_text(encoding="utf-8").splitlines()
-    assert argv[-2:] == ["--export-oscal", hostile]
+    index = argv.index("--export-oscal")
+    assert argv[index : index + 2] == ["--export-oscal", hostile]
+    assert argv[-2:] == ["--oscal-plan-scope", "registry"]
     assert output.read_text(encoding="utf-8").splitlines() == [
         "report=pagerwesi-report.txt",
         f"oscal={hostile}",
@@ -170,6 +215,9 @@ def test_action_declares_oscal_inputs_outputs_and_uploads():
         "export-oscal",
         "export-oscal-plan",
         "export-oscal-poam",
+        "oscal-plan-scope",
+        "oscal-evidence-manifest",
+        "oscal-poam-lifecycle",
         "oscal-plan-href",
         "oscal-ssp-href",
     ):

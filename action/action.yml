@@ -29,7 +29,19 @@ inputs:
     required: false
     default: ''
   export-oscal-poam:
-    description: 'Write an OSCAL 1.1.3 POA&M JSON document to this path; skipped when there are no non-satisfied findings'
+    description: 'Write an OSCAL 1.1.3 POA&M JSON document to this path; skipped when there are no open or closed items'
+    required: false
+    default: ''
+  oscal-plan-scope:
+    description: 'Assessment-plan scope: the full control registry (default) or only the controls present in the findings'
+    required: false
+    default: 'registry'
+  oscal-evidence-manifest:
+    description: 'YAML/JSON evidence manifest with attachments, SHA-256 digests, and detached signatures for OSCAL observations'
+    required: false
+    default: ''
+  oscal-poam-lifecycle:
+    description: 'YAML/JSON POA&M lifecycle file (status, owner, deadline, milestones, history, closure) for the OSCAL POA&M export'
     required: false
     default: ''
   oscal-plan-href:
@@ -85,6 +97,9 @@ runs:
         EXPORT_OSCAL: ${{ inputs.export-oscal }}
         EXPORT_OSCAL_PLAN: ${{ inputs.export-oscal-plan }}
         EXPORT_OSCAL_POAM: ${{ inputs.export-oscal-poam }}
+        OSCAL_PLAN_SCOPE: ${{ inputs.oscal-plan-scope }}
+        OSCAL_EVIDENCE_MANIFEST: ${{ inputs.oscal-evidence-manifest }}
+        OSCAL_POAM_LIFECYCLE: ${{ inputs.oscal-poam-lifecycle }}
         OSCAL_PLAN_HREF: ${{ inputs.oscal-plan-href }}
         OSCAL_SSP_HREF: ${{ inputs.oscal-ssp-href }}
         LOG_LEVEL: ${{ inputs.log-level }}
@@ -111,6 +126,9 @@ runs:
         if [ -n "$EXPORT_OSCAL_POAM" ]; then args+=(--export-oscal-poam "$EXPORT_OSCAL_POAM"); fi
         if [ -n "$OSCAL_PLAN_HREF" ]; then args+=(--oscal-plan-href "$OSCAL_PLAN_HREF"); fi
         if [ -n "$OSCAL_SSP_HREF" ]; then args+=(--oscal-ssp-href "$OSCAL_SSP_HREF"); fi
+        if [ -n "$OSCAL_PLAN_SCOPE" ]; then args+=(--oscal-plan-scope "$OSCAL_PLAN_SCOPE"); fi
+        if [ -n "$OSCAL_EVIDENCE_MANIFEST" ]; then args+=(--oscal-evidence-manifest "$OSCAL_EVIDENCE_MANIFEST"); fi
+        if [ -n "$OSCAL_POAM_LIFECYCLE" ]; then args+=(--oscal-poam-lifecycle "$OSCAL_POAM_LIFECYCLE"); fi
         # Record export outputs before the audit runs so a nonzero audit exit
         # code still lets the upload steps publish files the CLI already wrote.
         if [ -n "$EXPORT_OSCAL" ]; then echo "oscal=$EXPORT_OSCAL" >> "$GITHUB_OUTPUT"; fi
